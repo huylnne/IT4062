@@ -332,6 +332,130 @@ static void sc_list_empty(const char *host, int port) {
     pass();
 }
 
+static void join_as(int fd, const char *user) {
+    uint8_t buf[300]; size_t off = 0;
+    str_payload(buf, sizeof buf, &off, user);
+    send_frame(fd, MSG_JOIN, 0, 0, 0, 0, buf, off);
+    expect_frame(fd, 2000, MSG_OK, "join");
+}
+
+static void send_share(int fd, const char *name, uint64_t size) {
+    uint8_t buf[300]; size_t off = 0;
+    str_payload(buf, sizeof buf, &off, name);
+    put_u64(buf + off, size); off += 8;
+    send_frame(fd, MSG_SHARE, 0, 0, 0, 0, buf, off);
+}
+
+static uint16_t expect_err_code(int fd, int timeout_ms, const char *what) {
+    frame_header_t h; uint8_t pl[MAX_PAYLOAD]; size_t pl_len;
+    if (recv_frame(fd, timeout_ms, &h, pl, &pl_len) != 1 || h.type != MSG_ERR) fail(what);
+    return get_u16(pl);
+}
+
+static void sc_share_errors(const char *host, int port) {
+    int fd = connect_to(host, port);
+    join_as(fd, "share_err_user");
+
+    send_share(fd, "../x", 10);
+    if (expect_err_code(fd, 2000, "../x") != ERR_BAD_FILENAME) fail("expected BAD_FILENAME for ../x");
+
+    send_share(fd, "a/b", 10);
+    if (expect_err_code(fd, 2000, "a/b") != ERR_BAD_FILENAME) fail("expected BAD_FILENAME for a/b");
+
+    send_share(fd, "zerosize.txt", 0);
+    if (expect_err_code(fd, 2000, "size0") != ERR_BAD_SIZE) fail("expected BAD_SIZE for 0");
+
+    send_share(fd, "toobig.txt", 2147483649ull);
+    if (expect_err_code(fd, 2000, "toobig") != ERR_BAD_SIZE) fail("expected BAD_SIZE for too big");
+
+    send_share(fd, "ok.txt", 123);
+    expect_frame(fd, 2000, MSG_OK, "first share of ok.txt");
+
+    send_share(fd, "ok.txt", 123);
+    if (expect_err_code(fd, 2000, "dup") != ERR_ALREADY_SHARED) fail("expected ALREADY_SHARED");
+
+    pass();
+}
+
+static void sc_share_list2000(const char *host, int port) {
+    int fd = connect_to(host, port);
+    join_as(fd, "lister2000");
+    char name[32];
+    for (int i = 0; i < 2000; i++) {
+        snprintf(name, sizeof name, "f%d.bin", i);
+        send_share(fd, name, 1000 + (unsigned)i);
+        expect_frame(fd, 2000, MSG_OK, "share");
+    }
+    send_frame(fd, MSG_LIST, 0, 0, 0, 0, NULL, 0);
+    int frames = 0; int total = 0; int last_frame_seen = 0;
+    for (;;) {
+        frame_header_t h; uint8_t pl[MAX_PAYLOAD]; size_t pl_len;
+        if (recv_frame(fd, 3000, &h, pl, &pl_len) != 1 || h.type != MSG_LIST_RESP) fail("expected LIST_RESP");
+        frames++;
+        uint16_t count = get_u16(pl);
+        total += count;
+        if (h.flags & FLAG_LAST_FRAME) { last_frame_seen = 1; break; }
+        if (frames > 1 && count == 0) fail("empty non-last frame");
+    }
+    if (!last_frame_seen) fail("never saw LAST_FRAME");
+    if (total < 2000) fail("not all entries listed");
+    if (frames < 10) fail("expected at least 10 frames");
+    pass();
+}
+
+static void sc_search_case(const char *host, int port) {
+    int fd = connect_to(host, port);
+    join_as(fd, "search_case_user");
+    send_share(fd, "Report.PDF", 555);
+    expect_frame(fd, 2000, MSG_OK, "share");
+
+    uint8_t buf[300]; size_t off = 0;
+    str_payload(buf, sizeof buf, &off, "port");
+    send_frame(fd, MSG_SEARCH, 0, 0, 0, 0, buf, off);
+    frame_header_t h; uint8_t pl[MAX_PAYLOAD]; size_t pl_len;
+    if (recv_frame(fd, 2000, &h, pl, &pl_len) != 1 || h.type != MSG_LIST_RESP) fail("expected LIST_RESP");
+    if (get_u16(pl) != 1) fail("expected 1 match for case-insensitive search");
+    pass();
+}
+
+static void sc_get_errors(const char *host, int port) {
+    int fd1 = connect_to(host, port);
+    join_as(fd1, "get_err_self");
+    send_share(fd1, "selfie.bin", 10);
+    expect_frame(fd1, 2000, MSG_OK, "share");
+
+    uint8_t buf[300]; size_t off = 0;
+    str_payload(buf, sizeof buf, &off, "get_err_self");
+    str_payload(buf, sizeof buf, &off, "selfie.bin");
+    buf[off++] = 0;
+    send_frame(fd1, MSG_GET, 0, 0, 0, 0, buf, off);
+    if (expect_err_code(fd1, 2000, "self_get") != ERR_SELF_GET) fail("expected SELF_GET");
+
+    int fd2 = connect_to(host, port);
+    join_as(fd2, "get_err_offline_owner");
+
+    off = 0;
+    str_payload(buf, sizeof buf, &off, "get_err_offline_owner");
+    str_payload(buf, sizeof buf, &off, "doesnotexist.bin");
+    buf[off++] = 0;
+    send_frame(fd1, MSG_GET, 0, 0, 0, 0, buf, off);
+    if (expect_err_code(fd1, 2000, "not_found") != ERR_NOT_FOUND) fail("expected NOT_FOUND");
+
+    send_share(fd2, "willgooffline.bin", 10);
+    expect_frame(fd2, 2000, MSG_OK, "share2");
+    close(fd2);
+    usleep(300 * 1000); /* let Tracker notice the disconnect */
+
+    off = 0;
+    str_payload(buf, sizeof buf, &off, "get_err_offline_owner");
+    str_payload(buf, sizeof buf, &off, "willgooffline.bin");
+    buf[off++] = 0;
+    send_frame(fd1, MSG_GET, 0, 0, 0, 0, buf, off);
+    if (expect_err_code(fd1, 2000, "owner_offline") != ERR_OWNER_OFFLINE) fail("expected OWNER_OFFLINE");
+
+    pass();
+}
+
 int main(int argc, char **argv) {
     if (argc != 4) {
         fprintf(stderr, "usage: %s HOST PORT SCENARIO\n", argv[0]);
@@ -355,6 +479,10 @@ int main(int argc, char **argv) {
     else if (strcmp(g_scenario, "slow_bytes") == 0) sc_slow_bytes(host, port);
     else if (strcmp(g_scenario, "quit") == 0) sc_quit(host, port);
     else if (strcmp(g_scenario, "list_empty") == 0) sc_list_empty(host, port);
+    else if (strcmp(g_scenario, "share_errors") == 0) sc_share_errors(host, port);
+    else if (strcmp(g_scenario, "share_list2000") == 0) sc_share_list2000(host, port);
+    else if (strcmp(g_scenario, "search_case") == 0) sc_search_case(host, port);
+    else if (strcmp(g_scenario, "get_errors") == 0) sc_get_errors(host, port);
     else fail("unknown scenario");
     return 1; /* unreachable: every sc_* calls pass()/fail() which exit() */
 }
