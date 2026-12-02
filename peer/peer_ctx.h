@@ -195,6 +195,14 @@ typedef struct {
     int wake_pipe[2];
 
     int had_io_error;
+    /* --fault-delay (SPEC 8.3): ACK/NACK/REQ_RANGE sends are deferred here
+     * instead of going straight to a channel's sendq. */
+    struct {
+        int channel; uint8_t type, flags, rwnd; uint32_t cid;
+        uint8_t payload[16]; size_t len; long release_at_ms;
+    } delayed[256];
+    int delayed_count;
+
     /* stats */
     long nack_count, req_range_count, dup_count;
     int rwnd_min; int max_used_slots_seen;

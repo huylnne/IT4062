@@ -75,6 +75,46 @@ static void enqueue_ch_frame(download_channel_t *ch, uint8_t type, uint8_t flags
     if (len) bq_append(&ch->sendq, payload, len);
 }
 
+/* ACK/NACK/REQ_RANGE go through here so --fault-delay (SPEC 8.3) can hold
+ * them back; DATA_JOIN does not use this (it must go out immediately). */
+static void send_ctrl_frame(peer_ctx_t *ctx, download_session_t *s, int c,
+                             uint8_t type, uint8_t flags, uint8_t rwnd,
+                             uint32_t cid, const uint8_t *payload, size_t len) {
+    int cap = (int)(sizeof(s->delayed) / sizeof(s->delayed[0]));
+    if (ctx->fault.fault_delay_ms > 0 && s->delayed_count < cap) {
+        int i = s->delayed_count++;
+        s->delayed[i].channel = c;
+        s->delayed[i].type = type;
+        s->delayed[i].flags = flags;
+        s->delayed[i].rwnd = rwnd;
+        s->delayed[i].cid = cid;
+        size_t clamped = len > sizeof(s->delayed[i].payload) ? sizeof(s->delayed[i].payload) : len;
+        s->delayed[i].len = clamped;
+        if (clamped) memcpy(s->delayed[i].payload, payload, clamped);
+        s->delayed[i].release_at_ms = now_ms() + ctx->fault.fault_delay_ms;
+        return;
+    }
+    enqueue_ch_frame(&s->ch[c], type, flags, rwnd, s->tid, cid, payload, len);
+}
+
+/* Releases any delayed ACK/NACK/REQ_RANGE frames whose hold time is up. */
+static void flush_delayed_frames(download_session_t *s, long now) {
+    int i = 0;
+    while (i < s->delayed_count) {
+        if (now >= s->delayed[i].release_at_ms) {
+            enqueue_ch_frame(&s->ch[s->delayed[i].channel], s->delayed[i].type,
+                              s->delayed[i].flags, s->delayed[i].rwnd, s->tid,
+                              s->delayed[i].cid,
+                              s->delayed[i].len ? s->delayed[i].payload : NULL,
+                              s->delayed[i].len);
+            s->delayed[i] = s->delayed[s->delayed_count - 1];
+            s->delayed_count--;
+        } else {
+            i++;
+        }
+    }
+}
+
 static int quota_for(download_session_t *s) { return RWND_SLOTS / s->streams; }
 
 static void teardown(peer_ctx_t *ctx, int delete_part) {
@@ -201,7 +241,7 @@ void download_on_tracker_lost(peer_ctx_t *ctx) {
     fail_download(ctx, "TRACKER_LOST");
 }
 
-static void missing_detect(download_session_t *s, int c, uint32_t k) {
+static void missing_detect(peer_ctx_t *ctx, download_session_t *s, int c, uint32_t k) {
     download_channel_t *ch = &s->ch[c];
     if (k < ch->next_expected) return;
     uint32_t m = ch->next_expected;
@@ -212,8 +252,8 @@ static void missing_detect(download_session_t *s, int c, uint32_t k) {
         } else if (in_run) {
             uint8_t buf[4+4+2];
             put_u32(buf, rf); put_u32(buf+4, rl); put_u16(buf+8, (uint16_t)s->streams);
-            enqueue_ch_frame(ch, MSG_REQ_RANGE, 0, (uint8_t)(ch->quota - ch->used),
-                              s->tid, rf, buf, 10);
+            send_ctrl_frame(ctx, s, c, MSG_REQ_RANGE, 0, (uint8_t)(ch->quota - ch->used),
+                             rf, buf, 10);
             s->req_range_count++;
             for (uint32_t x = rf; x <= rl; x += (uint32_t)s->streams) s->chunk_state[x] = DL_REQUESTED;
             in_run = 0;
@@ -223,8 +263,8 @@ static void missing_detect(download_session_t *s, int c, uint32_t k) {
     if (in_run) {
         uint8_t buf[4+4+2];
         put_u32(buf, rf); put_u32(buf+4, rl); put_u16(buf+8, (uint16_t)s->streams);
-        enqueue_ch_frame(ch, MSG_REQ_RANGE, 0, (uint8_t)(ch->quota - ch->used),
-                          s->tid, rf, buf, 10);
+        send_ctrl_frame(ctx, s, c, MSG_REQ_RANGE, 0, (uint8_t)(ch->quota - ch->used),
+                         rf, buf, 10);
         s->req_range_count++;
         for (uint32_t x = rf; x <= rl; x += (uint32_t)s->streams) s->chunk_state[x] = DL_REQUESTED;
     }
@@ -288,7 +328,7 @@ static void check_completion(peer_ctx_t *ctx) {
     finalize_success(ctx);
 }
 
-static void on_all_done_scan_missing(download_session_t *s) {
+static void on_all_done_scan_missing(peer_ctx_t *ctx, download_session_t *s) {
     for (int c = 0; c < s->streams; c++) {
         download_channel_t *ch = &s->ch[c];
         uint32_t m = (uint32_t)c;
@@ -299,7 +339,7 @@ static void on_all_done_scan_missing(download_session_t *s) {
             } else if (in_run) {
                 uint8_t buf[10];
                 put_u32(buf, rf); put_u32(buf+4, rl); put_u16(buf+8, (uint16_t)s->streams);
-                enqueue_ch_frame(ch, MSG_REQ_RANGE, 0, (uint8_t)(ch->quota - ch->used), s->tid, rf, buf, 10);
+                send_ctrl_frame(ctx, s, c, MSG_REQ_RANGE, 0, (uint8_t)(ch->quota - ch->used), rf, buf, 10);
                 s->req_range_count++;
                 for (uint32_t x = rf; x <= rl; x += (uint32_t)s->streams) s->chunk_state[x] = DL_REQUESTED;
                 in_run = 0;
@@ -309,7 +349,7 @@ static void on_all_done_scan_missing(download_session_t *s) {
         if (in_run) {
             uint8_t buf[10];
             put_u32(buf, rf); put_u32(buf+4, rl); put_u16(buf+8, (uint16_t)s->streams);
-            enqueue_ch_frame(ch, MSG_REQ_RANGE, 0, (uint8_t)(ch->quota - ch->used), s->tid, rf, buf, 10);
+            send_ctrl_frame(ctx, s, c, MSG_REQ_RANGE, 0, (uint8_t)(ch->quota - ch->used), rf, buf, 10);
             s->req_range_count++;
             for (uint32_t x = rf; x <= rl; x += (uint32_t)s->streams) s->chunk_state[x] = DL_REQUESTED;
         }
@@ -334,7 +374,7 @@ static void handle_channel_frame(peer_ctx_t *ctx, int c, const frame_header_t *h
             ch->done_received = 1;
             int all = 1;
             for (int i = 0; i < s->streams; i++) if (!s->ch[i].done_received) all = 0;
-            if (all) on_all_done_scan_missing(s);
+            if (all) on_all_done_scan_missing(ctx, s);
         }
         check_completion(ctx);
         return;
@@ -346,28 +386,28 @@ static void handle_channel_frame(peer_ctx_t *ctx, int c, const frame_header_t *h
     uint32_t expect_len = (k == s->total_chunks - 1) ?
         (uint32_t)(s->size - (uint64_t)(s->total_chunks - 1) * CHUNK_SIZE) : CHUNK_SIZE;
     if (hdr->length != expect_len) {
-        enqueue_ch_frame(ch, MSG_NACK, 0, (uint8_t)(ch->quota - ch->used), s->tid, k,
-                          (const uint8_t[]){NACK_BAD_LENGTH}, 1);
+        send_ctrl_frame(ctx, s, c, MSG_NACK, 0, (uint8_t)(ch->quota - ch->used), k,
+                         (const uint8_t[]){NACK_BAD_LENGTH}, 1);
         s->nack_count++;
         return;
     }
     uint32_t actual_crc = crc32_compute(payload, hdr->length);
     if (actual_crc != hdr->crc32) {
-        enqueue_ch_frame(ch, MSG_NACK, 0, (uint8_t)(ch->quota - ch->used), s->tid, k,
-                          (const uint8_t[]){NACK_BAD_CRC}, 1);
+        send_ctrl_frame(ctx, s, c, MSG_NACK, 0, (uint8_t)(ch->quota - ch->used), k,
+                         (const uint8_t[]){NACK_BAD_CRC}, 1);
         s->nack_count++;
         if (s->chunk_state[k] == DL_MISSING) s->chunk_state[k] = DL_REQUESTED;
-        missing_detect(s, c, k);
+        missing_detect(ctx, s, c, k);
         return;
     }
     if (s->chunk_state[k] == DL_WRITING || s->chunk_state[k] == DL_RECEIVED) {
         s->dup_count++;
-        enqueue_ch_frame(ch, MSG_ACK, 0, (uint8_t)(ch->quota - ch->used), s->tid, k, NULL, 0);
+        send_ctrl_frame(ctx, s, c, MSG_ACK, 0, (uint8_t)(ch->quota - ch->used), k, NULL, 0);
         return;
     }
     if (ch->used >= ch->quota) {
-        enqueue_ch_frame(ch, MSG_NACK, 0, (uint8_t)(ch->quota - ch->used), s->tid, k,
-                          (const uint8_t[]){NACK_NO_SLOT}, 1);
+        send_ctrl_frame(ctx, s, c, MSG_NACK, 0, (uint8_t)(ch->quota - ch->used), k,
+                         (const uint8_t[]){NACK_NO_SLOT}, 1);
         s->nack_count++;
         return;
     }
@@ -386,8 +426,8 @@ static void handle_channel_frame(peer_ctx_t *ctx, int c, const frame_header_t *h
     uint8_t rwnd = (uint8_t)(ch->quota - ch->used);
     if (rwnd < s->rwnd_min) s->rwnd_min = rwnd;
     ch->last_advertised = rwnd;
-    enqueue_ch_frame(ch, MSG_ACK, 0, rwnd, s->tid, k, NULL, 0);
-    missing_detect(s, c, k);
+    send_ctrl_frame(ctx, s, c, MSG_ACK, 0, rwnd, k, NULL, 0);
+    missing_detect(ctx, s, c, k);
 }
 
 static void drain_channel_frames(peer_ctx_t *ctx, int c) {
@@ -473,7 +513,7 @@ void download_on_fd_event(peer_ctx_t *ctx, int fd, short revents, long now) {
                 download_channel_t *ch = &s->ch[c];
                 uint8_t rwnd = (uint8_t)(ch->quota - ch->used);
                 if (ch->last_advertised == 0 && rwnd > 0) {
-                    enqueue_ch_frame(ch, MSG_ACK, FLAG_WINDOW_UPDATE, rwnd, s->tid, 0, NULL, 0);
+                    send_ctrl_frame(ctx, s, c, MSG_ACK, FLAG_WINDOW_UPDATE, rwnd, 0, NULL, 0);
                     ch->last_advertised = rwnd;
                 }
             }
@@ -504,6 +544,7 @@ void download_on_fd_event(peer_ctx_t *ctx, int fd, short revents, long now) {
 void download_run_timers(peer_ctx_t *ctx, long now) {
     if (!ctx->download_active) return;
     download_session_t *s = &ctx->download;
+    flush_delayed_frames(s, now);
     if (now - s->last_progress_print_ms >= 500) {
         s->last_progress_print_ms = now;
         int pct = s->total_chunks ? (int)((uint64_t)s->received_count * 100 / s->total_chunks) : 0;
