@@ -4,10 +4,9 @@
  * Peer's stdout; fake_tracker itself just plays the scripted server role
  * and exits 0 when its own part of the scenario is done (or when killed).
  *
- * STATUS (see NOTES.md): scenario coverage here is partial. "silent" and
- * "drop_conn" are implemented since they are simple to drive and are used
- * by e2e_reconnect.sh; "name_taken", "resync", "retry_exhaust" and
- * "bad_get_ok" are NOT yet implemented (see NOTES.md).
+ * STATUS (see NOTES.md): "silent", "drop_conn", "name_taken" and
+ * "bad_get_ok" are implemented; "resync" and "retry_exhaust" are NOT
+ * (see NOTES.md).
  */
 #include "frame.h"
 #include "crc32.h"
@@ -114,6 +113,38 @@ int main(int argc, char **argv) {
         if (recv_frame(fd, 5000, &h, pl) == 1 && h.type == MSG_JOIN) {
             send_frame(fd, MSG_OK, 0, 0, NULL, 0);
         }
+        close(fd);
+        return 0;
+    } else if (strcmp(scenario, "name_taken") == 0) {
+        for (int attempt = 0; attempt < 3; attempt++) {
+            int fd = accept_one(lfd);
+            frame_header_t h; uint8_t pl[MAX_PAYLOAD];
+            if (recv_frame(fd, 10000, &h, pl) == 1 && h.type == MSG_JOIN) {
+                if (attempt < 2) {
+                    uint8_t buf[2 + 1]; put_u16(buf, ERR_NAME_TAKEN); buf[2] = 0;
+                    send_frame(fd, MSG_ERR, 0, 0, buf, 3);
+                } else {
+                    send_frame(fd, MSG_OK, 0, 0, NULL, 0);
+                    pause(); /* stay up; the e2e script just needed RECONNECTED */
+                }
+            }
+            close(fd);
+        }
+        return 0;
+    } else if (strcmp(scenario, "bad_get_ok") == 0) {
+        int fd = accept_one(lfd);
+        frame_header_t h; uint8_t pl[MAX_PAYLOAD];
+        if (recv_frame(fd, 5000, &h, pl) != 1 || h.type != MSG_JOIN) return 1;
+        send_frame(fd, MSG_OK, 0, 0, NULL, 0);
+        if (recv_frame(fd, 5000, &h, pl) != 1 || h.type != MSG_GET) return 1;
+        uint8_t buf[8 + 4 + 1 + 4];
+        put_u64(buf, 0); /* invalid size: triggers BAD_FRAME on the peer */
+        put_u32(buf + 8, 0);
+        buf[12] = 1;
+        put_u32(buf + 13, 0x12345678u);
+        send_frame(fd, MSG_GET_OK, 0, 1, buf, sizeof buf);
+        /* Peer should reply with ERR on tid 1; don't care about its content. */
+        recv_frame(fd, 3000, &h, pl);
         close(fd);
         return 0;
     } else {

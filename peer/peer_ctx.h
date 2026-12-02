@@ -195,6 +195,13 @@ typedef struct {
     int wake_pipe[2];
 
     int had_io_error;
+    /* A data channel failing and the control link dying are both
+     * consequences of "the Tracker died", and can be noticed in either
+     * order; give a short grace window for the control link's own
+     * TRACKER_LOST handling to win that race before reporting the data
+     * channel's own failure as CHANNEL_LOST (see peer/download.c). */
+    int channel_lost_pending;
+    long channel_lost_grace_until_ms;
     /* --fault-delay (SPEC 8.3): ACK/NACK/REQ_RANGE sends are deferred here
      * instead of going straight to a channel's sendq. */
     struct {

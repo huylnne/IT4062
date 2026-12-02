@@ -153,6 +153,18 @@ static void fail_download(peer_ctx_t *ctx, const char *reason) {
     teardown(ctx, 1);
 }
 
+/* A data channel just failed. Don't report CHANNEL_LOST immediately: give
+ * the control link a brief window to notice "the Tracker is gone" on its
+ * own and report TRACKER_LOST instead, since both are the same underlying
+ * event when the whole Tracker process dies, and SPEC 10.3 expects
+ * TRACKER_LOST to win that race. See peer_ctx.h's doc comment. */
+static void request_channel_lost(peer_ctx_t *ctx) {
+    download_session_t *s = &ctx->download;
+    if (s->channel_lost_pending) return;
+    s->channel_lost_pending = 1;
+    s->channel_lost_grace_until_ms = now_ms() + 200;
+}
+
 void download_on_get_ok(peer_ctx_t *ctx, uint32_t tid, const char *owner, size_t owner_len,
                          const char *filename, size_t filename_len, uint64_t size,
                          uint32_t total_chunks, uint8_t streams, uint32_t token) {
@@ -361,7 +373,7 @@ static void handle_channel_frame(peer_ctx_t *ctx, int c, const frame_header_t *h
     download_channel_t *ch = &s->ch[c];
 
     if (hdr->type == MSG_OK) { ch->joined = 1; return; }
-    if (hdr->type == MSG_ERR) { fail_download(ctx, "CHANNEL_LOST"); return; }
+    if (hdr->type == MSG_ERR) { request_channel_lost(ctx); return; }
 
     if (hdr->type == MSG_DONE) {
         if (hdr->chunk_id != s->total_chunks || hdr->length != 32) return;
@@ -437,7 +449,7 @@ static void drain_channel_frames(peer_ctx_t *ctx, int c) {
         frame_header_t hdr; const uint8_t *payload; int err = 0;
         int r = recvbuf_extract(&ch->rb, &hdr, &payload, 0, now_ms(), &err);
         if (r == 0) break;
-        if (r < 0) { fail_download(ctx, "CHANNEL_LOST"); return; }
+        if (r < 0) { request_channel_lost(ctx); return; }
         handle_channel_frame(ctx, c, &hdr, payload);
         if (!ctx->download_active) return;
     }
@@ -455,11 +467,11 @@ static void service_channel_readable(peer_ctx_t *ctx, int c) {
         ssize_t n = recvbuf_read_fd(&ch->rb, ch->fd);
         if (n > 0) {
             /* appended in place */
-        } else if (n == 0 || n == -2) { fail_download(ctx, "CHANNEL_LOST"); return; }
+        } else if (n == 0 || n == -2) { request_channel_lost(ctx); return; }
         else {
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;
             if (errno == EINTR) { i--; continue; }
-            fail_download(ctx, "CHANNEL_LOST"); return;
+            request_channel_lost(ctx); return;
         }
         drain_channel_frames(ctx, c);
         if (!ctx->download_active) return;
@@ -544,6 +556,10 @@ void download_on_fd_event(peer_ctx_t *ctx, int fd, short revents, long now) {
 void download_run_timers(peer_ctx_t *ctx, long now) {
     if (!ctx->download_active) return;
     download_session_t *s = &ctx->download;
+    if (s->channel_lost_pending && now >= s->channel_lost_grace_until_ms) {
+        fail_download(ctx, "CHANNEL_LOST");
+        return;
+    }
     flush_delayed_frames(s, now);
     if (now - s->last_progress_print_ms >= 500) {
         s->last_progress_print_ms = now;
