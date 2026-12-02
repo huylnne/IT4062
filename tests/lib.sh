@@ -7,8 +7,8 @@ set -u
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 TRACKER_BIN="${TRACKER_BIN:-$REPO_ROOT/bin/tracker}"
 PEER_BIN="${PEER_BIN:-$REPO_ROOT/bin/peer}"
-FAKE_PEER_BIN="$REPO_ROOT/tests/fake_peer"
-FAKE_TRACKER_BIN="$REPO_ROOT/tests/fake_tracker"
+FAKE_PEER_BIN="${FAKE_PEER_BIN:-$REPO_ROOT/tests/fake_peer}"
+FAKE_TRACKER_BIN="${FAKE_TRACKER_BIN:-$REPO_ROOT/tests/fake_tracker}"
 
 PASS_COUNT=0
 FAIL_COUNT=0

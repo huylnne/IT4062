@@ -89,7 +89,9 @@ test-asan: asan
 	tests/unit_test-asan
 	@for s in tests/e2e_*.sh; do \
 		[ -e "$$s" ] || continue; \
-		TRACKER_BIN=$(CURDIR)/bin-asan/tracker PEER_BIN=$(CURDIR)/bin-asan/peer bash $$s || exit 1; \
+		TRACKER_BIN=$(CURDIR)/bin-asan/tracker PEER_BIN=$(CURDIR)/bin-asan/peer \
+		FAKE_PEER_BIN=$(CURDIR)/tests/fake_peer-asan FAKE_TRACKER_BIN=$(CURDIR)/tests/fake_tracker-asan \
+		bash $$s || exit 1; \
 	done
 
 clean:
