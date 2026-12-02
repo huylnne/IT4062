@@ -148,6 +148,19 @@ int conn_send(conn_t *c, uint8_t type, uint8_t flags, uint32_t transfer_id,
     return conn_send_hdr(c, &h, payload);
 }
 
+int conn_send_rwnd(conn_t *c, uint8_t type, uint8_t flags,
+                   uint32_t transfer_id, uint32_t chunk_id, uint8_t rwnd,
+                   const void *payload, uint32_t len)
+{
+    frame_hdr_t h;
+    hdr_init(&h, type, transfer_id, chunk_id);
+    h.flags = flags;
+    h.rwnd = rwnd;
+    h.length = len;
+    h.crc32 = len > 0 ? crc32_calc(payload, len) : 0;
+    return conn_send_hdr(c, &h, payload);
+}
+
 int conn_send_err(conn_t *c, uint32_t transfer_id, uint16_t code,
                   const char *msg)
 {

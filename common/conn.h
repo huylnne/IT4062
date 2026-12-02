@@ -97,6 +97,25 @@ int conn_send(conn_t *c, uint8_t type, uint8_t flags, uint32_t transfer_id,
               uint32_t chunk_id, const void *payload, uint32_t len);
 
 /**
+ * @function conn_send_rwnd: Như conn_send, nhưng ghi thêm trường rwnd vào
+ * header (mục 6.1). Dùng cho ACK, NACK, REQ_RANGE phía người tải.
+ *
+ * @param c: Kết nối.
+ * @param type: Loại thông điệp.
+ * @param flags: Cờ (FLAG_LAST...).
+ * @param transfer_id: Mã phiên.
+ * @param chunk_id: Số thứ tự chunk.
+ * @param rwnd: Số chunk còn nhận thêm được (0..RWND_MAX_INFLIGHT).
+ * @param payload: Payload.
+ * @param len: Độ dài payload (<= MAX_PAYLOAD).
+ *
+ * @return: Như conn_send_hdr.
+ */
+int conn_send_rwnd(conn_t *c, uint8_t type, uint8_t flags,
+                   uint32_t transfer_id, uint32_t chunk_id, uint8_t rwnd,
+                   const void *payload, uint32_t len);
+
+/**
  * @function conn_send_err: Gửi ERR (u16 code, str msg).
  *
  * @param c: Kết nối.

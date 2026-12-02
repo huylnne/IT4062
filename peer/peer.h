@@ -35,6 +35,23 @@ int peer_send(peer_ctx_t *ctx, uint8_t type, uint32_t tid, uint32_t cid,
               const void *payload, uint32_t len);
 
 /**
+ * @function peer_send_rwnd: Như peer_send, kèm trường rwnd (mục 6.1). Dùng
+ * cho ACK, NACK, REQ_RANGE phía người tải.
+ *
+ * @param ctx: Ngữ cảnh.
+ * @param type: Loại thông điệp.
+ * @param tid: Mã phiên.
+ * @param cid: Số thứ tự chunk.
+ * @param rwnd: Số chunk còn nhận thêm được.
+ * @param payload: Payload.
+ * @param len: Độ dài payload.
+ *
+ * @return: 0 nếu thành công, -1 nếu lỗi.
+ */
+int peer_send_rwnd(peer_ctx_t *ctx, uint8_t type, uint32_t tid, uint32_t cid,
+                   uint8_t rwnd, const void *payload, uint32_t len);
+
+/**
  * @function human_size: Định dạng số byte, ví dụ "12.3 MB".
  *
  * @param n: Số byte.

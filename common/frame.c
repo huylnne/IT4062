@@ -51,7 +51,7 @@ void hdr_pack(const frame_hdr_t *h, uint8_t out[HDR_SIZE])
     out[2] = h->version;
     out[3] = h->type;
     out[4] = h->flags;
-    out[5] = h->reserved;
+    out[5] = h->rwnd;
     store_be32(out + 6, h->transfer_id);
     store_be32(out + 10, h->chunk_id);
     store_be32(out + 14, h->length);
@@ -64,7 +64,7 @@ int hdr_unpack(const uint8_t in[HDR_SIZE], frame_hdr_t *h)
     h->version = in[2];
     h->type = in[3];
     h->flags = in[4];
-    h->reserved = in[5];
+    h->rwnd = in[5];
     h->transfer_id = load_be32(in + 6);
     h->chunk_id = load_be32(in + 10);
     h->length = load_be32(in + 14);

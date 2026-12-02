@@ -14,7 +14,8 @@ typedef struct {
     uint8_t version;
     uint8_t type;
     uint8_t flags;
-    uint8_t reserved;
+    uint8_t rwnd; /* version 2 (mục 6.1): số chunk bên nhận còn nhận thêm
+                   * được, do ACK/NACK/REQ_RANGE ghi; frame khác để 0. */
     uint32_t transfer_id;
     uint32_t chunk_id;
     uint32_t length;

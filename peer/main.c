@@ -84,6 +84,17 @@ int peer_send(peer_ctx_t *ctx, uint8_t type, uint32_t tid, uint32_t cid,
     return 0;
 }
 
+int peer_send_rwnd(peer_ctx_t *ctx, uint8_t type, uint32_t tid, uint32_t cid,
+                   uint8_t rwnd, const void *payload, uint32_t len)
+{
+    if (conn_send_rwnd(&ctx->conn, type, 0, tid, cid, rwnd, payload, len) !=
+        CONN_OK) {
+        g_st.broken = 1;
+        return -1;
+    }
+    return 0;
+}
+
 char *human_size(uint64_t n, char *out, size_t cap)
 {
     static const char *units[] = { "B", "KB", "MB", "GB" };

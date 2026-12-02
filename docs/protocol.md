@@ -1,4 +1,4 @@
-# Giao thức Tracker ↔ Peer (phiên bản 1)
+# Giao thức Tracker ↔ Peer (phiên bản 2)
 
 Bản "hợp đồng" chung của hai thành viên. Mã nguồn tương ứng: `common/protocol.h`, `common/frame.h`.
 Sửa giao thức thì sửa **cả hai** file này trong cùng một commit.
@@ -10,10 +10,10 @@ Mọi thông điệp = header 22 byte + payload `length` byte. Số nhiều byte
 | Offset | Trường | Kiểu | Ghi chú |
 |---|---|---|---|
 | 0 | magic | u16 | `0xF5A1` |
-| 2 | version | u8 | `1` |
+| 2 | version | u8 | `2` |
 | 3 | type | u8 | mục 2 |
 | 4 | flags | u8 | bit 0 = `FLAG_LAST` |
-| 5 | reserved | u8 | `0` |
+| 5 | rwnd | u8 | Báo cáo mục 6.1. Số chunk bên nhận còn nhận thêm được (0..`RWND_MAX_INFLIGHT`=32), do ACK/NACK/REQ_RANGE ghi; frame khác luôn để `0` |
 | 6 | transfer_id | u32 | 0 nếu không thuộc phiên |
 | 10 | chunk_id | u32 | số thứ tự chunk / chunk đầu của REQ_RANGE |
 | 14 | length | u32 | ≤ `MAX_PAYLOAD` = 65536 |
@@ -84,7 +84,8 @@ Các frame có `transfer_id ≠ 0`: SEND_REQ, GET_OK, CHUNK, ACK, NACK, REQ_RANG
 |---|---|
 | MAX_PAYLOAD | 64 KB |
 | CHUNK_SIZE | 16 KB |
-| WINDOW_W | 8 chunk chưa ACK |
+| WINDOW_W | 8 chunk chưa ACK, dùng làm rwnd mặc định trước khi có ACK/NACK/REQ_RANGE đầu tiên |
+| RWND_MAX_INFLIGHT | 32 chunk chưa ACK, trần rwnd (mục 6.1 báo cáo) |
 | MAX_SESSIONS_PER_SRC (K) | 2 |
 | MAX_FILE_SIZE | 2 GiB |
 | ACK_TIMEOUT | 10 s, thử lại tối đa 3 lần |

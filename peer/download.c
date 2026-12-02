@@ -45,6 +45,11 @@ typedef struct {
     uint32_t count;         /* số chunk đã ghi */
     uint64_t bytes;         /* số byte đã ghi */
     uint32_t next_expected; /* chunk mới tiếp theo (TCP giữ thứ tự) */
+    uint32_t pending;       /* chunk đang ở RX_REQUESTED, chờ nguồn gửi lại:
+                             * mục 6.1 dùng để tính rwnd (không có luồng ghi
+                             * đĩa riêng nên slot coi như rảnh ngay sau khi
+                             * pwrite() xong; rwnd chỉ co lại khi backlog
+                             * NACK/REQ_RANGE chờ sửa tăng lên) */
     int have_done;
     uint8_t sha[SHA256_LEN];
     uint32_t nacks;
@@ -200,6 +205,20 @@ int download_start(peer_ctx_t *ctx, uint32_t tid, const uint8_t *payload,
 }
 
 /**
+ * @function current_rwnd: Số chunk còn nhận thêm được (mục 6.1): trần
+ * RWND_MAX_INFLIGHT trừ đi số chunk đang chờ nguồn gửi lại (pending); 0 nếu
+ * backlog NACK/REQ_RANGE đã vượt trần.
+ *
+ * @return: Giá trị rwnd để ghi vào ACK/NACK/REQ_RANGE.
+ */
+static uint8_t current_rwnd(void)
+{
+    if (g_dl.pending >= RWND_MAX_INFLIGHT)
+        return 0;
+    return (uint8_t)(RWND_MAX_INFLIGHT - g_dl.pending);
+}
+
+/**
  * @function send_ack: Gửi ACK ngay, hoặc xếp vào hàng chờ nếu --fault-delay.
  *
  * @param ctx: Ngữ cảnh.
@@ -216,7 +235,7 @@ static void send_ack(peer_ctx_t *ctx, uint32_t cid)
         g_dl.dq_len++;
         return;
     }
-    peer_send(ctx, MSG_ACK, g_dl.tid, cid, NULL, 0);
+    peer_send_rwnd(ctx, MSG_ACK, g_dl.tid, cid, current_rwnd(), NULL, 0);
 }
 
 /**
@@ -236,11 +255,13 @@ static void request_range(peer_ctx_t *ctx, uint32_t a, uint32_t b)
     put_u32(&w, b);
 
     for (uint32_t c = a; c <= b; c++)
-        if (g_dl.rx[c] == RX_NONE)
+        if (g_dl.rx[c] == RX_NONE) {
             g_dl.rx[c] = RX_REQUESTED;
+            g_dl.pending++;
+        }
     g_dl.ranges++;
     printf("[tải] thiếu chunk %u-%u, gửi REQ_RANGE\n", a, b);
-    peer_send(ctx, MSG_REQ_RANGE, g_dl.tid, a, buf, 4);
+    peer_send_rwnd(ctx, MSG_REQ_RANGE, g_dl.tid, a, current_rwnd(), buf, 4);
 }
 
 /**
@@ -287,7 +308,8 @@ static void finish_if_complete(peer_ctx_t *ctx)
 
     /* Gửi nốt ACK đang bị làm chậm trước khi kết thúc */
     while (g_dl.dq_len > 0) {
-        peer_send(ctx, MSG_ACK, g_dl.tid, g_dl.dq_cid[g_dl.dq_head], NULL, 0);
+        peer_send_rwnd(ctx, MSG_ACK, g_dl.tid, g_dl.dq_cid[g_dl.dq_head],
+                       current_rwnd(), NULL, 0);
         g_dl.dq_head = (g_dl.dq_head + 1) % g_dl.nchunks;
         g_dl.dq_len--;
     }
@@ -366,9 +388,11 @@ static void on_chunk(peer_ctx_t *ctx, const frame_hdr_t *h,
         bad = "sai CRC32";
     if (bad) {
         g_dl.nacks++;
+        if (g_dl.rx[cid] != RX_REQUESTED)
+            g_dl.pending++;
         g_dl.rx[cid] = RX_REQUESTED;
         printf("[tải] chunk %u %s, gửi NACK\n", cid, bad);
-        peer_send(ctx, MSG_NACK, g_dl.tid, cid, NULL, 0);
+        peer_send_rwnd(ctx, MSG_NACK, g_dl.tid, cid, current_rwnd(), NULL, 0);
         return;
     }
 
@@ -380,15 +404,20 @@ static void on_chunk(peer_ctx_t *ctx, const frame_hdr_t *h,
             continue;
         if (k <= 0) {
             g_dl.nacks++;
+            if (g_dl.rx[cid] != RX_REQUESTED)
+                g_dl.pending++;
             g_dl.rx[cid] = RX_REQUESTED;
             printf("[tải] ghi chunk %u lỗi: %s, gửi NACK\n", cid,
                    strerror(errno));
-            peer_send(ctx, MSG_NACK, g_dl.tid, cid, NULL, 0);
+            peer_send_rwnd(ctx, MSG_NACK, g_dl.tid, cid, current_rwnd(), NULL,
+                           0);
             return;
         }
         done += (size_t)k;
     }
 
+    if (g_dl.rx[cid] == RX_REQUESTED)
+        g_dl.pending--;
     g_dl.rx[cid] = RX_HAVE;
     g_dl.count++;
     g_dl.bytes += h->length;
@@ -485,7 +514,8 @@ void download_tick(peer_ctx_t *ctx, int64_t now)
         return;
 
     while (g_dl.dq_len > 0 && g_dl.dq_due[g_dl.dq_head] <= now) {
-        peer_send(ctx, MSG_ACK, g_dl.tid, g_dl.dq_cid[g_dl.dq_head], NULL, 0);
+        peer_send_rwnd(ctx, MSG_ACK, g_dl.tid, g_dl.dq_cid[g_dl.dq_head],
+                       current_rwnd(), NULL, 0);
         g_dl.dq_head = (g_dl.dq_head + 1) % g_dl.nchunks;
         g_dl.dq_len--;
     }

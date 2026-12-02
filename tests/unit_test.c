@@ -38,9 +38,10 @@ static void test_header(void)
     h.crc32 = 0xCAFEBABE;
     hdr_pack(&h, buf);
 
-    /* Kiểm tra đúng vị trí và thứ tự byte theo bảng mục 4.1 */
+    /* Kiểm tra đúng vị trí và thứ tự byte theo bảng mục 3.1 (version 2: rwnd
+     * dùng byte reserved, mục 6.1) */
     const uint8_t want[HDR_SIZE] = {
-        0xF5, 0xA1, 0x01, MSG_CHUNK, FLAG_LAST, 0x00,
+        0xF5, 0xA1, PROTO_VERSION, MSG_CHUNK, FLAG_LAST, 0x00,
         0x01, 0x02, 0x03, 0x04, 0x0A, 0x0B, 0x0C, 0x0D,
         0x00, 0x00, 0x12, 0x34, 0xCA, 0xFE, 0xBA, 0xBE
     };
@@ -54,9 +55,10 @@ static void test_header(void)
     buf[0] = 0x00;
     CHECK(hdr_unpack(buf, &g) == FRAME_BAD_MAGIC);
     buf[0] = 0xF5;
-    buf[2] = 2;
+    uint8_t real_version = buf[2];
+    buf[2] = (uint8_t)(real_version + 1);
     CHECK(hdr_unpack(buf, &g) == FRAME_BAD_VERSION);
-    buf[2] = 1;
+    buf[2] = real_version;
 
     h.length = MAX_PAYLOAD;
     hdr_pack(&h, buf);

@@ -47,7 +47,9 @@ typedef struct {
     int64_t *sent_at;
     uint32_t base;      /* chunk nhỏ nhất chưa ACK */
     uint32_t next_new;  /* chunk chưa gửi lần nào */
-    uint32_t inflight;  /* đã gửi, chưa ACK: giới hạn bởi WINDOW_W */
+    uint32_t inflight;  /* đã gửi, chưa ACK: giới hạn bởi rwnd (mục 6.1) */
+    uint32_t rwnd;      /* rwnd mới nhất từ ACK/NACK/REQ_RANGE; WINDOW_W khi
+                         * chưa có phản hồi nào */
     uint32_t nresend;   /* số chunk đang ở CH_RESEND */
     uint32_t acked;
     uint32_t resent;    /* thống kê: số lần gửi lại */
@@ -222,6 +224,7 @@ void upload_on_send_req(peer_ctx_t *ctx, uint32_t tid, const uint8_t *payload,
         return;
     }
     sha256_init(&u->sha);
+    u->rwnd = WINDOW_W;
     u->started = now_ms();
 
     char hs[32];
@@ -271,6 +274,17 @@ void upload_on_frame(peer_ctx_t *ctx, const frame_hdr_t *h,
     upload_t *u = find(h->transfer_id);
     if (!u)
         return;
+
+    /* rwnd đi kèm mọi ACK/NACK/REQ_RANGE (mục 6.1); 0 nghĩa là ngừng gửi mới */
+    switch (h->type) {
+    case MSG_ACK:
+    case MSG_NACK:
+    case MSG_REQ_RANGE:
+        u->rwnd = h->rwnd > RWND_MAX_INFLIGHT ? RWND_MAX_INFLIGHT : h->rwnd;
+        break;
+    default:
+        break;
+    }
 
     switch (h->type) {
     case MSG_ACK:
@@ -326,7 +340,8 @@ void upload_on_frame(peer_ctx_t *ctx, const frame_hdr_t *h,
 
 /**
  * @function pump: Đẩy chunk vào hàng đợi: ưu tiên chunk cần gửi lại, sau đó
- * chunk mới khi số chunk chưa ACK < WINDOW_W; gửi xong lần đầu thì gửi DONE.
+ * chunk mới khi số chunk chưa ACK < rwnd (mục 6.1, tối đa RWND_MAX_INFLIGHT,
+ * WINDOW_W khi chưa có phản hồi nào); gửi xong lần đầu thì gửi DONE.
  *
  * @param ctx: Ngữ cảnh.
  * @param u: Phiên.
@@ -357,7 +372,7 @@ static void pump(peer_ctx_t *ctx, upload_t *u, int64_t now)
             }
             u->nresend = 0;
         }
-        if (u->next_new < u->nchunks && u->inflight < WINDOW_W) {
+        if (u->next_new < u->nchunks && u->inflight < u->rwnd) {
             uint32_t cid = u->next_new++;
             u->inflight++;
             if (send_chunk(ctx, u, cid, 1, now) < 0)

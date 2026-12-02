@@ -8,7 +8,7 @@
 
 /* Header frame cố định 22 byte */
 #define PROTO_MAGIC 0xF5A1
-#define PROTO_VERSION 1
+#define PROTO_VERSION 2
 #define HDR_SIZE 22
 
 /* Payload tối đa của một frame */
@@ -16,7 +16,8 @@
 
 /* Truyền file */
 #define CHUNK_SIZE (16 * 1024)
-#define WINDOW_W 8
+#define WINDOW_W 8          /* rwnd mặc định trước khi có ACK/NACK/REQ_RANGE đầu tiên */
+#define RWND_MAX_INFLIGHT 32 /* trần số chunk bên nhận hứa còn nhận thêm (mục 6.1) */
 #define MAX_SESSIONS_PER_SRC 2
 #define MAX_FILE_SIZE (2ULL << 30)
 
