@@ -1,133 +1,85 @@
-#ifndef FRAME_H
-#define FRAME_H
-
-#include "protocol.h"
+/* common/frame.h
+ * Big-endian integer encode/decode, frame header encode/decode, string
+ * (str) encode/decode, and the per-connection receive buffer / frame
+ * splitter described in SPEC v2 section 3.2.
+ */
+#ifndef BTL_FRAME_H
+#define BTL_FRAME_H
 
 #include <stddef.h>
 #include <stdint.h>
+#include "protocol.h"
 
-/**
- * Header 22 byte của mọi frame (dạng đã giải mã, theo thứ tự byte của máy).
- */
+/* ---- big-endian integer helpers ---- */
+void put_u16(uint8_t *p, uint16_t v);
+void put_u32(uint8_t *p, uint32_t v);
+void put_u64(uint8_t *p, uint64_t v);
+uint16_t get_u16(const uint8_t *p);
+uint32_t get_u32(const uint8_t *p);
+uint64_t get_u64(const uint8_t *p);
+
+/* ---- frame header ---- */
 typedef struct {
     uint16_t magic;
-    uint8_t version;
-    uint8_t type;
-    uint8_t flags;
-    uint8_t rwnd; /* version 2 (mục 6.1): số chunk bên nhận còn nhận thêm
-                   * được, do ACK/NACK/REQ_RANGE ghi; frame khác để 0. */
+    uint8_t  version;
+    uint8_t  type;
+    uint8_t  flags;
+    uint8_t  rwnd;
     uint32_t transfer_id;
     uint32_t chunk_id;
     uint32_t length;
     uint32_t crc32;
-} frame_hdr_t;
+} frame_header_t;
 
-/**
- * Mã trả về của hdr_unpack.
- */
-enum {
-    FRAME_OK = 0,
-    FRAME_BAD_MAGIC = -1,
-    FRAME_BAD_VERSION = -2,
-    FRAME_TOO_LONG = -3
-};
+/* Encodes hdr into buf[0..HEADER_LEN). buf must have room for HEADER_LEN. */
+void frame_header_encode(const frame_header_t *hdr, uint8_t *buf);
+/* Decodes buf[0..HEADER_LEN) into hdr. Never fails (pure field extraction);
+ * semantic validation is done by frame_header_validate. */
+void frame_header_decode(const uint8_t *buf, frame_header_t *hdr);
 
-/**
- * @function hdr_init: Điền magic, version; các trường còn lại theo tham số,
- * length = crc32 = flags = 0.
- *
- * @param h: Header cần khởi tạo.
- * @param type: Loại thông điệp (enum msg_type).
- * @param transfer_id: Mã phiên, 0 nếu không thuộc phiên nào.
- * @param chunk_id: Số thứ tự chunk, 0 nếu không dùng.
- *
- * @return: void
- */
-void hdr_init(frame_hdr_t *h, uint8_t type, uint32_t transfer_id,
-              uint32_t chunk_id);
+/* Validates a decoded header against SPEC 3.2 step 2.
+ * Returns 0 if valid. On error returns one of ERR_BAD_FRAME,
+ * ERR_BAD_VERSION, ERR_UNKNOWN_TYPE (see protocol.h), in that priority:
+ * magic, then version, then type, then reserved flag bits, then length.
+ * is_data_conn selects the restricted type set allowed on a DATA connection
+ * (CHUNK, ACK, NACK, REQ_RANGE, DONE, DATA_JOIN) -- pass 0 for a control
+ * or not-yet-classified connection. */
+int frame_header_validate(const frame_header_t *hdr, int is_data_conn);
 
-/**
- * @function hdr_pack: Ghi header ra 22 byte theo network byte order.
- *
- * @param h: Header nguồn.
- * @param out: Vùng nhớ đích, đúng HDR_SIZE byte.
- *
- * @return: void
- */
-void hdr_pack(const frame_hdr_t *h, uint8_t out[HDR_SIZE]);
+/* ---- str type: 1-byte length + content, no NUL ---- */
+/* Appends a str field to buf at *off, bumping *off. cap is total buf size.
+ * Returns 0 on success, -1 if len > 255 or would not fit in cap. */
+int put_str(uint8_t *buf, size_t cap, size_t *off, const char *s, size_t len);
+/* Reads a str field from buf at *off (buf has `avail` bytes from *off).
+ * On success returns 0, sets *out to point inside buf (no copy), *out_len,
+ * and advances *off. Returns -1 if truncated. */
+int get_str(const uint8_t *buf, size_t avail, size_t *off,
+            const uint8_t **out, size_t *out_len);
 
-/**
- * @function hdr_unpack: Đọc 22 byte header và kiểm tra magic, version, length.
- *
- * @param in: 22 byte header nhận từ mạng.
- * @param h: Header đích.
- *
- * @return: FRAME_OK, FRAME_BAD_MAGIC, FRAME_BAD_VERSION hoặc FRAME_TOO_LONG.
- */
-int hdr_unpack(const uint8_t in[HDR_SIZE], frame_hdr_t *h);
-
-/**
- * Bộ ghi payload tuần tự. err = 1 nếu đã có lần ghi tràn cap.
- */
+/* ---- receive buffer / frame splitter (SPEC 3.2) ---- */
 typedef struct {
-    uint8_t *buf;
-    size_t cap;
-    size_t len;
-    int err;
-} wbuf_t;
+    uint8_t  data[RECV_BUF];
+    size_t   len;            /* bytes currently buffered */
+    long     partial_since_ms; /* 0 = not currently mid-frame, else start time */
+} recv_buf_t;
 
-void wbuf_init(wbuf_t *w, void *buf, size_t cap);
-void put_u8(wbuf_t *w, uint8_t v);
-void put_u16(wbuf_t *w, uint16_t v);
-void put_u32(wbuf_t *w, uint32_t v);
-void put_u64(wbuf_t *w, uint64_t v);
-void put_bytes(wbuf_t *w, const void *p, size_t n);
+void recvbuf_init(recv_buf_t *rb);
 
-/**
- * @function put_str: Ghi chuỗi dạng (u8 len, bytes), không kèm '\0'.
- *
- * @param w: Bộ ghi.
- * @param s: Chuỗi C; dài quá 255 byte thì đặt err.
- *
- * @return: void
- */
-void put_str(wbuf_t *w, const char *s);
+/* Appends up to n bytes (already read from the socket) into the buffer.
+ * Returns 0 on success, -1 if it would overflow RECV_BUF (caller should
+ * treat as BAD_FRAME, since a well-formed frame never exceeds RECV_BUF). */
+int recvbuf_append(recv_buf_t *rb, const uint8_t *data, size_t n);
 
-/**
- * Bộ đọc payload tuần tự. err = 1 nếu đã có lần đọc thiếu byte.
- */
-typedef struct {
-    const uint8_t *p;
-    size_t len;
-    size_t pos;
-    int err;
-} rbuf_t;
+/* Tries to extract one complete frame from the front of the buffer.
+ * On success: returns 1, fills *hdr, sets *payload to point inside rb->data
+ * (valid until the next recvbuf_* call) and consumes the frame (shifts the
+ * remainder down). Sets rb->partial_since_ms appropriately.
+ * On header/content validation failure: returns -1 and *err_code is set to
+ * the appropriate ERR_* code (connection must be closed by caller).
+ * If not enough data yet: returns 0 (and starts the partial timer when the
+ * first byte of a new frame is present). */
+int recvbuf_extract(recv_buf_t *rb, frame_header_t *hdr,
+                     const uint8_t **payload, int is_data_conn,
+                     long now_ms, int *err_code);
 
-void rbuf_init(rbuf_t *r, const void *p, size_t len);
-uint8_t get_u8(rbuf_t *r);
-uint16_t get_u16(rbuf_t *r);
-uint32_t get_u32(rbuf_t *r);
-uint64_t get_u64(rbuf_t *r);
-int get_bytes(rbuf_t *r, void *out, size_t n);
-
-/**
- * @function get_str: Đọc chuỗi (u8 len, bytes) vào out và thêm '\0'.
- *
- * @param r: Bộ đọc.
- * @param out: Bộ đệm đích.
- * @param cap: Dung lượng out; chuỗi dài >= cap thì báo lỗi.
- *
- * @return: Độ dài chuỗi, hoặc -1 nếu thiếu byte, chuỗi quá dài hoặc chứa '\0'.
- */
-int get_str(rbuf_t *r, char *out, size_t cap);
-
-/**
- * @function rbuf_done: Kiểm tra đã đọc hết payload và không có lỗi.
- *
- * @param r: Bộ đọc.
- *
- * @return: 1 nếu payload đúng khuôn (không thừa, không thiếu), 0 nếu không.
- */
-int rbuf_done(const rbuf_t *r);
-
-#endif /* FRAME_H */
+#endif /* BTL_FRAME_H */

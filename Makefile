@@ -1,56 +1,87 @@
-CC      = gcc
-CFLAGS  = -std=gnu11 -Wall -Wextra -O2 -g -Icommon $(EXTRA)
-LDFLAGS = $(EXTRA)
+# Makefile - BTL IT4062 SPEC v2
+# Targets: all (default), test, asan, test-asan, clean. See SPEC 9.2.
 
-BUILD = build
-BIN   = bin
+CC      := gcc
+STD     := -std=c11
+WARN    := -Wall -Wextra -Werror
+DEFS    := -D_GNU_SOURCE -D_FILE_OFFSET_BITS=64
+OPT     := -O2 -g
+CFLAGS  := $(STD) $(WARN) $(OPT) $(DEFS) -Icommon
+LDFLAGS := -pthread
 
-COMMON_OBJ  = $(patsubst %.c,$(BUILD)/%.o,$(wildcard common/*.c))
-TRACKER_OBJ = $(patsubst %.c,$(BUILD)/%.o,$(wildcard tracker/*.c))
-PEER_OBJ    = $(patsubst %.c,$(BUILD)/%.o,$(wildcard peer/*.c))
-LIBCOMMON   = $(BUILD)/libcommon.a
+BUILD   := build
+COMMON_SRC  := $(wildcard common/*.c)
+TRACKER_SRC := $(wildcard tracker/*.c)
+PEER_SRC    := $(wildcard peer/*.c)
 
-PROGS = $(BIN)/tracker $(BIN)/peer $(BIN)/fake_peer $(BIN)/fake_tracker \
-        $(BIN)/unit_test
+COMMON_OBJ  := $(patsubst %.c,$(BUILD)/%.o,$(COMMON_SRC))
+TRACKER_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(TRACKER_SRC))
+PEER_OBJ    := $(patsubst %.c,$(BUILD)/%.o,$(PEER_SRC))
 
-.PHONY: all test asan clean
+.PHONY: all test test-slow asan test-asan clean
 
-all: $(PROGS)
+all: tracker peer tests/unit_test tests/fake_peer tests/fake_tracker
 
-$(LIBCOMMON): $(COMMON_OBJ)
-	ar rcs $@ $^
+tracker: $(TRACKER_OBJ) $(COMMON_OBJ)
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
-$(BIN)/tracker: $(TRACKER_OBJ) $(LIBCOMMON)
-	@mkdir -p $(BIN)
-	$(CC) -o $@ $^ $(LDFLAGS)
+peer: $(PEER_OBJ) $(COMMON_OBJ)
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
-$(BIN)/peer: $(PEER_OBJ) $(LIBCOMMON)
-	@mkdir -p $(BIN)
-	$(CC) -o $@ $^ $(LDFLAGS)
+tests/unit_test: $(BUILD)/tests/unit_test.o $(COMMON_OBJ)
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
-$(BIN)/%: $(BUILD)/tests/%.o $(LIBCOMMON)
-	@mkdir -p $(BIN)
-	$(CC) -o $@ $^ $(LDFLAGS)
+tests/fake_peer: $(BUILD)/tests/fake_peer.o $(COMMON_OBJ)
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+
+tests/fake_tracker: $(BUILD)/tests/fake_tracker.o $(COMMON_OBJ)
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
 $(BUILD)/%.o: %.c
 	@mkdir -p $(dir $@)
-	$(CC) $(CFLAGS) -MMD -MP -c $< -o $@
-
-# Giữ file .o của tests (make coi là file trung gian và xoá nếu không khai báo)
-.SECONDARY:
+	$(CC) $(CFLAGS) -c -o $@ $<
 
 test: all
-	$(BIN)/unit_test
-	tests/e2e_join.sh
-	tests/e2e_catalog.sh
-	tests/e2e_transfer.sh
+	tests/unit_test
+	@fail=0; \
+	for s in tests/e2e_*.sh; do \
+		[ -e "$$s" ] || continue; \
+		bash $$s || fail=1; \
+	done; \
+	exit $$fail
 
-# Build lại với AddressSanitizer + UBSan: make asan && make test
 asan:
-	$(MAKE) clean
-	$(MAKE) EXTRA="-fsanitize=address,undefined -fno-omit-frame-pointer"
+	$(MAKE) BUILD=build-asan CFLAGS="$(STD) $(WARN) -O0 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(DEFS) -Icommon" LDFLAGS="-pthread -fsanitize=address,undefined" \
+		tracker-asan peer-asan tests/unit_test-asan tests/fake_peer-asan tests/fake_tracker-asan
+
+tracker-asan: $(patsubst %.c,build-asan/%.o,$(TRACKER_SRC)) $(patsubst %.c,build-asan/%.o,$(COMMON_SRC))
+	$(CC) $(CFLAGS) -o tracker-asan $^ $(LDFLAGS)
+
+peer-asan: $(patsubst %.c,build-asan/%.o,$(PEER_SRC)) $(patsubst %.c,build-asan/%.o,$(COMMON_SRC))
+	$(CC) $(CFLAGS) -o peer-asan $^ $(LDFLAGS)
+
+tests/unit_test-asan: build-asan/tests/unit_test.o $(patsubst %.c,build-asan/%.o,$(COMMON_SRC))
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+
+tests/fake_peer-asan: build-asan/tests/fake_peer.o $(patsubst %.c,build-asan/%.o,$(COMMON_SRC))
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+
+tests/fake_tracker-asan: build-asan/tests/fake_tracker.o $(patsubst %.c,build-asan/%.o,$(COMMON_SRC))
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
+
+build-asan/%.o: %.c
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c -o $@ $<
+
+test-asan: asan
+	ASAN_TRACKER=tracker-asan ASAN_PEER=peer-asan tests/unit_test-asan
+	@for s in tests/e2e_*.sh; do \
+		[ -e "$$s" ] || continue; \
+		TRACKER_BIN=./tracker-asan PEER_BIN=./peer-asan bash $$s || exit 1; \
+	done
 
 clean:
-	rm -rf $(BUILD) $(BIN)
-
--include $(shell find $(BUILD) -name '*.d' 2>/dev/null)
+	rm -rf build build-asan tracker peer tracker-asan peer-asan \
+		tests/unit_test tests/fake_peer tests/fake_tracker \
+		tests/unit_test-asan tests/fake_peer-asan tests/fake_tracker-asan \
+		/tmp/btl-test-*

@@ -1,217 +1,247 @@
-#define _POSIX_C_SOURCE 200809L
-#define _DEFAULT_SOURCE
-
-/*
- * Unit test cho common/: frame, wbuf/rbuf, crc32, sha256, valid_*.
+/* tests/unit_test.c — unit tests for common/ (SPEC v2 section 10.1).
+ * Prints "unit_test: <passed>/<total> passed" and exits 0 only if all pass.
  */
-
-#include "crc32.h"
-#include "frame.h"
-#include "protocol.h"
-#include "sha256.h"
-#include "util.h"
-
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+#include "../common/frame.h"
+#include "../common/crc32.h"
+#include "../common/sha256.h"
+#include "../common/validate.h"
+#include "../common/util.h"
+#include "../common/protocol.h"
 
-static int g_total;
-static int g_fail;
+static int g_total = 0, g_passed = 0;
 
-#define CHECK(cond)                                                       \
-    do {                                                                  \
-        g_total++;                                                        \
-        if (!(cond)) {                                                    \
-            g_fail++;                                                     \
-            printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond);        \
-        }                                                                 \
-    } while (0)
+#define CHECK(cond) do { \
+    g_total++; \
+    if (cond) { g_passed++; } \
+    else { fprintf(stderr, "FAIL %s:%d: %s\n", __FILE__, __LINE__, #cond); } \
+} while (0)
 
-static void test_header(void)
-{
-    frame_hdr_t h, g;
-    uint8_t buf[HDR_SIZE];
+static void test_integers(void) {
+    uint8_t b[8];
+    put_u32(b, 0x01020304u);
+    CHECK(b[0]==0x01 && b[1]==0x02 && b[2]==0x03 && b[3]==0x04);
 
-    hdr_init(&h, MSG_CHUNK, 0x01020304, 0x0A0B0C0D);
-    h.flags = FLAG_LAST;
-    h.length = 0x00001234;
-    h.crc32 = 0xCAFEBABE;
-    hdr_pack(&h, buf);
-
-    /* Kiểm tra đúng vị trí và thứ tự byte theo bảng mục 3.1 (version 2: rwnd
-     * dùng byte reserved, mục 6.1) */
-    const uint8_t want[HDR_SIZE] = {
-        0xF5, 0xA1, PROTO_VERSION, MSG_CHUNK, FLAG_LAST, 0x00,
-        0x01, 0x02, 0x03, 0x04, 0x0A, 0x0B, 0x0C, 0x0D,
-        0x00, 0x00, 0x12, 0x34, 0xCA, 0xFE, 0xBA, 0xBE
-    };
-    CHECK(memcmp(buf, want, HDR_SIZE) == 0);
-
-    CHECK(hdr_unpack(buf, &g) == FRAME_OK);
-    CHECK(g.type == MSG_CHUNK && g.flags == FLAG_LAST);
-    CHECK(g.transfer_id == 0x01020304 && g.chunk_id == 0x0A0B0C0D);
-    CHECK(g.length == 0x1234 && g.crc32 == 0xCAFEBABE);
-
-    buf[0] = 0x00;
-    CHECK(hdr_unpack(buf, &g) == FRAME_BAD_MAGIC);
-    buf[0] = 0xF5;
-    uint8_t real_version = buf[2];
-    buf[2] = (uint8_t)(real_version + 1);
-    CHECK(hdr_unpack(buf, &g) == FRAME_BAD_VERSION);
-    buf[2] = real_version;
-
-    h.length = MAX_PAYLOAD;
-    hdr_pack(&h, buf);
-    CHECK(hdr_unpack(buf, &g) == FRAME_OK);
-    h.length = MAX_PAYLOAD + 1;
-    hdr_pack(&h, buf);
-    CHECK(hdr_unpack(buf, &g) == FRAME_TOO_LONG);
+    put_u16(b, 0xABCD); CHECK(get_u16(b) == 0xABCD);
+    put_u32(b, 0xDEADBEEFu); CHECK(get_u32(b) == 0xDEADBEEFu);
+    put_u64(b, 0x0102030405060708ull); CHECK(get_u64(b) == 0x0102030405060708ull);
 }
 
-static void test_payload(void)
-{
-    uint8_t buf[64];
-    wbuf_t w;
-    rbuf_t r;
-    char s[16];
+static void test_header(void) {
+    frame_header_t h = {0};
+    h.magic = MAGIC; h.version = PROTO_VERSION; h.type = MSG_JOIN;
+    h.flags = FLAG_LAST_FRAME; h.rwnd = 0; h.transfer_id = 7; h.chunk_id = 9;
+    h.length = 5; h.crc32 = 0xCBF43926u;
+    uint8_t buf[HEADER_LEN];
+    frame_header_encode(&h, buf);
+    frame_header_t h2;
+    frame_header_decode(buf, &h2);
+    CHECK(h2.magic==h.magic && h2.version==h.version && h2.type==h.type &&
+          h2.flags==h.flags && h2.rwnd==h.rwnd && h2.transfer_id==h.transfer_id &&
+          h2.chunk_id==h.chunk_id && h2.length==h.length && h2.crc32==h.crc32);
+    CHECK(frame_header_validate(&h2, 0) == 0);
 
-    wbuf_init(&w, buf, sizeof(buf));
-    put_u8(&w, 7);
-    put_u16(&w, 0xBEEF);
-    put_u32(&w, 0xDEADBEEF);
-    put_u64(&w, 0x0123456789ABCDEFULL);
-    put_str(&w, "alice");
-    CHECK(!w.err && w.len == 1 + 2 + 4 + 8 + 1 + 5);
-
-    rbuf_init(&r, buf, w.len);
-    CHECK(get_u8(&r) == 7);
-    CHECK(get_u16(&r) == 0xBEEF);
-    CHECK(get_u32(&r) == 0xDEADBEEF);
-    CHECK(get_u64(&r) == 0x0123456789ABCDEFULL);
-    CHECK(get_str(&r, s, sizeof(s)) == 5 && strcmp(s, "alice") == 0);
-    CHECK(rbuf_done(&r));
-
-    /* Đọc quá cuối payload */
-    CHECK(get_u8(&r) == 0 && r.err);
-
-    /* Chuỗi dài hơn cap */
-    rbuf_init(&r, buf + 15, 6);
-    CHECK(get_str(&r, s, 4) < 0);
-
-    /* Khai len lớn hơn phần còn lại */
-    uint8_t bad[] = { 10, 'a', 'b' };
-    rbuf_init(&r, bad, sizeof(bad));
-    CHECK(get_str(&r, s, sizeof(s)) < 0);
-
-    /* Chuỗi chứa '\0' bị từ chối */
-    uint8_t nul[] = { 3, 'a', 0, 'b' };
-    rbuf_init(&r, nul, sizeof(nul));
-    CHECK(get_str(&r, s, sizeof(s)) < 0);
-
-    /* Payload thừa byte thì rbuf_done = 0 */
-    rbuf_init(&r, buf, 3);
-    get_u8(&r);
-    CHECK(!rbuf_done(&r));
-
-    /* Ghi tràn */
-    uint8_t tiny[3];
-    wbuf_init(&w, tiny, sizeof(tiny));
-    put_u32(&w, 1);
-    CHECK(w.err);
+    frame_header_t bad = h;
+    bad.magic = 0x1234; CHECK(frame_header_validate(&bad, 0) == ERR_BAD_FRAME);
+    bad = h; bad.version = 1; CHECK(frame_header_validate(&bad, 0) == ERR_BAD_VERSION);
+    bad = h; bad.type = 0x7F; CHECK(frame_header_validate(&bad, 0) == ERR_UNKNOWN_TYPE);
+    bad = h; bad.flags |= 0x04; CHECK(frame_header_validate(&bad, 0) == ERR_BAD_FRAME);
+    bad = h; bad.length = MAX_PAYLOAD + 1; CHECK(frame_header_validate(&bad, 0) == ERR_BAD_FRAME);
+    bad = h; bad.type = MSG_JOIN; bad.rwnd = 1; CHECK(frame_header_validate(&bad, 0) == ERR_BAD_FRAME);
 }
 
-static void test_crc32(void)
-{
-    CHECK(crc32_calc("123456789", 9) == 0xCBF43926u);
-    CHECK(crc32_calc("", 0) == 0);
-    uint32_t c = crc32_update(0, "1234", 4);
-    c = crc32_update(c, "56789", 5);
-    CHECK(c == 0xCBF43926u);
+static void test_str(void) {
+    uint8_t buf[300];
+    size_t off = 0;
+    char payload255[255];
+    memset(payload255, 'x', 255);
+    CHECK(put_str(buf, sizeof buf, &off, payload255, 255) == 0);
+    CHECK(off == 256);
+    size_t roff = 0; const uint8_t *out; size_t outlen;
+    CHECK(get_str(buf, off, &roff, &out, &outlen) == 0);
+    CHECK(outlen == 255 && memcmp(out, payload255, 255) == 0);
+
+    uint8_t truncated[1] = {5}; /* says length 5, but nothing follows */
+    size_t t = 0;
+    CHECK(get_str(truncated, 1, &t, &out, &outlen) == -1);
 }
 
-static int sha_hex_eq(const void *data, size_t n, const char *hex)
-{
-    sha256_ctx_t ctx;
-    uint8_t d[SHA256_LEN];
-    char out[2 * SHA256_LEN + 1];
+static void test_crc32(void) {
+    CHECK(crc32_compute((const uint8_t*)"123456789", 9) == 0xCBF43926u);
+    CHECK(crc32_compute(NULL, 0) == 0);
+    uint32_t c = crc32_init();
+    c = crc32_update(c, (const uint8_t*)"123456", 6);
+    c = crc32_update(c, (const uint8_t*)"789", 3);
+    CHECK(crc32_final(c) == 0xCBF43926u);
+}
+
+static void hexcmp_check(const uint8_t *digest, const char *expect_hex) {
+    char hex[65];
+    sha256_to_hex(digest, hex);
+    CHECK(strcmp(hex, expect_hex) == 0);
+}
+
+static void test_sha256(void) {
+    sha256_ctx_t ctx; uint8_t d[32];
+    sha256_init(&ctx); sha256_final(&ctx, d);
+    hexcmp_check(d, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+
+    sha256_init(&ctx); sha256_update(&ctx, (const uint8_t*)"abc", 3); sha256_final(&ctx, d);
+    hexcmp_check(d, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+    /* one million 'a' */
     sha256_init(&ctx);
-    sha256_update(&ctx, data, n);
+    uint8_t chunk[1000];
+    memset(chunk, 'a', sizeof chunk);
+    for (int i = 0; i < 1000; i++) sha256_update(&ctx, chunk, sizeof chunk);
     sha256_final(&ctx, d);
-    sha256_hex(d, out);
-    return strcmp(out, hex) == 0;
+    hexcmp_check(d, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
+
+    /* split random data into many updates vs one update: same result */
+    uint8_t data[5000];
+    for (size_t i = 0; i < sizeof data; i++) data[i] = (uint8_t)(i * 2654435761u);
+    sha256_ctx_t c1, c2; uint8_t d1[32], d2[32];
+    sha256_init(&c1); sha256_update(&c1, data, sizeof data); sha256_final(&c1, d1);
+    sha256_init(&c2);
+    size_t pos = 0;
+    while (pos < sizeof data) {
+        size_t step = 1 + (pos % 37);
+        if (step > sizeof data - pos) step = sizeof data - pos;
+        sha256_update(&c2, data + pos, step);
+        pos += step;
+    }
+    sha256_final(&c2, d2);
+    CHECK(memcmp(d1, d2, 32) == 0);
 }
 
-static void test_sha256(void)
-{
-    CHECK(sha_hex_eq("", 0,
-        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
-    CHECK(sha_hex_eq("abc", 3,
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
-    const char *m56 =
-        "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
-    CHECK(sha_hex_eq(m56, strlen(m56),
-        "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"));
+static void test_validate(void) {
+    CHECK(validate_filename("a.txt", 5));
+    CHECK(validate_filename("report (1).pdf", strlen("report (1).pdf")));
+    char n255[255]; memset(n255, 'a', 255);
+    CHECK(validate_filename(n255, 255));
+    CHECK(!validate_filename("", 0));
+    CHECK(!validate_filename(".", 1));
+    CHECK(!validate_filename("..", 2));
+    CHECK(!validate_filename("a/b", 3));
+    CHECK(!validate_filename("a\\b", 3));
+    char n256[256]; memset(n256, 'a', 256);
+    CHECK(!validate_filename(n256, 256));
+    char withnul[3] = {'a', 0x00, 'b'};
+    CHECK(!validate_filename(withnul, 3));
+    char with1f[3] = {'a', 0x1F, 'b'};
+    CHECK(!validate_filename(with1f, 3));
 
-    /* 1 triệu chữ 'a', cập nhật từng mẩu lệch 64 byte */
-    sha256_ctx_t ctx;
-    uint8_t d[SHA256_LEN];
-    char out[2 * SHA256_LEN + 1];
-    char block[1000];
-    memset(block, 'a', sizeof(block));
-    sha256_init(&ctx);
-    for (int i = 0; i < 1000; i++)
-        sha256_update(&ctx, block, sizeof(block));
-    sha256_final(&ctx, d);
-    sha256_hex(d, out);
-    CHECK(strcmp(out, "cdc76e5c9914fb9281a1c7e284d73e67"
-                      "f1809a48a497200e046d39ccc7112cd0") == 0);
+    CHECK(validate_username("huy_01", 6));
+    CHECK(!validate_username("ab", 2));
+    char u33[33]; memset(u33, 'a', 33);
+    CHECK(!validate_username(u33, 33));
+    CHECK(!validate_username("bad name", 8));
+    CHECK(!validate_username("t\xe1\xbb\x87n", 5)); /* non-ascii "tên" */
+
+    CHECK(!validate_filesize(0));
+    CHECK(validate_filesize(1));
+    CHECK(validate_filesize(2147483648ull));
+    CHECK(!validate_filesize(2147483649ull));
 }
 
-static void test_validate(void)
-{
-    CHECK(valid_username("alice"));
-    CHECK(valid_username("a_1"));
-    CHECK(!valid_username("ab"));
-    CHECK(!valid_username("bad name"));
-    CHECK(!valid_username("tên"));
-    CHECK(!valid_username("abcdefghijabcdefghijabcdefghijabc")); /* 33 */
-    CHECK(valid_username("abcdefghijabcdefghijabcdefghijab"));   /* 32 */
+static void test_recvbuf(void) {
+    /* one frame split byte by byte */
+    frame_header_t h = {0};
+    h.magic = MAGIC; h.version = PROTO_VERSION; h.type = MSG_PING;
+    h.length = 0; h.crc32 = 0;
+    uint8_t frame[HEADER_LEN];
+    frame_header_encode(&h, frame);
 
-    CHECK(valid_filename("report.pdf"));
-    CHECK(valid_filename("my file (1).txt"));
-    CHECK(!valid_filename(""));
-    CHECK(!valid_filename("."));
-    CHECK(!valid_filename(".."));
-    CHECK(!valid_filename("../../etc/passwd"));
-    CHECK(!valid_filename("a\\b"));
+    recv_buf_t rb; recvbuf_init(&rb);
+    frame_header_t out; const uint8_t *payload; int err;
+    int got = 0;
+    for (int i = 0; i < HEADER_LEN; i++) {
+        CHECK(recvbuf_append(&rb, frame + i, 1) == 0);
+        int r = recvbuf_extract(&rb, &out, &payload, 0, now_ms(), &err);
+        if (r == 1) { got = 1; CHECK(i == HEADER_LEN - 1); }
+        else CHECK(r == 0);
+    }
+    CHECK(got == 1);
+    CHECK(out.type == MSG_PING);
 
-    char longname[300];
-    memset(longname, 'x', sizeof(longname));
-    longname[255] = '\0';
-    CHECK(valid_filename(longname));
-    longname[255] = 'x';
-    longname[256] = '\0';
-    CHECK(!valid_filename(longname));
+    /* two frames in one read */
+    recv_buf_t rb2; recvbuf_init(&rb2);
+    uint8_t two[HEADER_LEN*2];
+    memcpy(two, frame, HEADER_LEN);
+    memcpy(two + HEADER_LEN, frame, HEADER_LEN);
+    CHECK(recvbuf_append(&rb2, two, sizeof two) == 0);
+    int r1 = recvbuf_extract(&rb2, &out, &payload, 0, now_ms(), &err);
+    CHECK(r1 == 1);
+    int r2 = recvbuf_extract(&rb2, &out, &payload, 0, now_ms(), &err);
+    CHECK(r2 == 1);
+    int r3 = recvbuf_extract(&rb2, &out, &payload, 0, now_ms(), &err);
+    CHECK(r3 == 0);
+
+    /* full frame following leftover partial data from a previous frame */
+    recv_buf_t rb3; recvbuf_init(&rb3);
+    CHECK(recvbuf_append(&rb3, frame, HEADER_LEN - 3) == 0);
+    int r4 = recvbuf_extract(&rb3, &out, &payload, 0, now_ms(), &err);
+    CHECK(r4 == 0);
+    CHECK(recvbuf_append(&rb3, frame + HEADER_LEN - 3, 3) == 0);
+    CHECK(recvbuf_append(&rb3, frame, HEADER_LEN) == 0);
+    int r5 = recvbuf_extract(&rb3, &out, &payload, 0, now_ms(), &err);
+    CHECK(r5 == 1);
+    int r6 = recvbuf_extract(&rb3, &out, &payload, 0, now_ms(), &err);
+    CHECK(r6 == 1);
 }
 
-static void test_names(void)
-{
-    CHECK(strcmp(msg_type_name(MSG_REQ_RANGE), "REQ_RANGE") == 0);
-    CHECK(msg_type_from_name("source_gone") == MSG_SOURCE_GONE);
-    CHECK(msg_type_from_name("nope") == -1);
-    CHECK(strcmp(err_code_name(E_NAME_TAKEN), "NAME_TAKEN") == 0);
-    CHECK(err_code_from_name("unknown_type") == E_UNKNOWN_TYPE);
+static void test_chunk_count(void) {
+    CHECK(chunk_count_for_size(1) == 1);
+    CHECK(chunk_count_for_size(16384) == 1);
+    CHECK(chunk_count_for_size(16385) == 2);
+    CHECK(chunk_count_for_size(20000000) == 1221);
+    CHECK(chunk_count_for_size(20971520) == 1280);
 }
 
-int main(void)
-{
+static void test_gather_ranges(void) {
+    /* N=1, waiting for 3, got 5: missing 3,4 */
+    uint8_t missing[16] = {0};
+    missing[3] = 1; missing[4] = 1;
+    chunk_range_t out[8];
+    int n = gather_missing_ranges(missing, 3, 5, 1, out, 8);
+    CHECK(n == 1 && out[0].first == 3 && out[0].last == 4);
+
+    /* N=4, channel 1 waiting for 5, got 13: m=5,9 */
+    uint8_t missing2[16] = {0};
+    missing2[5] = 1; missing2[9] = 1;
+    int n2 = gather_missing_ranges(missing2, 5, 13, 4, out, 8);
+    CHECK(n2 == 1 && out[0].first == 5 && out[0].last == 9);
+
+    /* two consecutive missing on same channel -> one range */
+    uint8_t missing3[20] = {0};
+    missing3[2] = 1; missing3[6] = 1; /* stride 4: 2,6 consecutive run */
+    int n3 = gather_missing_ranges(missing3, 2, 10, 4, out, 8);
+    CHECK(n3 == 1 && out[0].first == 2 && out[0].last == 6);
+}
+
+static void test_final_name(void) {
+    char out[300];
+    CHECK(make_candidate_name("a.pdf", 5, 0, out, sizeof out) == 0 && strcmp(out, "a.pdf") == 0);
+    CHECK(make_candidate_name("a.pdf", 5, 1, out, sizeof out) == 0 && strcmp(out, "a (1).pdf") == 0);
+    CHECK(make_candidate_name("a.pdf", 5, 2, out, sizeof out) == 0 && strcmp(out, "a (2).pdf") == 0);
+    CHECK(make_candidate_name("x", 1, 1, out, sizeof out) == 0 && strcmp(out, "x (1)") == 0);
+    CHECK(make_candidate_name(".bashrc", 7, 1, out, sizeof out) == 0 && strcmp(out, ".bashrc (1)") == 0);
+}
+
+int main(void) {
+    test_integers();
     test_header();
-    test_payload();
+    test_str();
     test_crc32();
     test_sha256();
     test_validate();
-    test_names();
+    test_recvbuf();
+    test_chunk_count();
+    test_gather_ranges();
+    test_final_name();
 
-    printf("unit_test: %d/%d PASS\n", g_total - g_fail, g_total);
-    return g_fail ? 1 : 0;
+    printf("unit_test: %d/%d passed\n", g_passed, g_total);
+    return (g_passed == g_total && g_total >= 50) ? 0 : 1;
 }

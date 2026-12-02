@@ -1,29 +1,16 @@
-#ifndef CRC32_H
-#define CRC32_H
-
+/* common/crc32.h — CRC-32 (IEEE 802.3 / zlib), SPEC 2.5. */
+#ifndef BTL_CRC32_H
+#define BTL_CRC32_H
 #include <stddef.h>
 #include <stdint.h>
 
-/**
- * @function crc32_update: Cập nhật CRC32 (IEEE 802.3, đa thức 0xEDB88320)
- * với thêm n byte; dùng để tính dần nhiều đoạn.
- *
- * @param crc: Giá trị CRC trước đó (0 cho lần đầu).
- * @param buf: Dữ liệu.
- * @param n: Số byte.
- *
- * @return: CRC32 mới.
- */
-uint32_t crc32_update(uint32_t crc, const void *buf, size_t n);
+/* One-shot CRC32 over data[0..len). Empty payload yields 0. */
+uint32_t crc32_compute(const uint8_t *data, size_t len);
 
-/**
- * @function crc32_calc: CRC32 của cả vùng nhớ (giống crc32 của zlib).
- *
- * @param buf: Dữ liệu.
- * @param n: Số byte.
- *
- * @return: CRC32.
- */
-uint32_t crc32_calc(const void *buf, size_t n);
+/* Incremental API: crc must be seeded with crc32_init(), fed through
+ * crc32_update() any number of times, and finished with crc32_final(). */
+uint32_t crc32_init(void);
+uint32_t crc32_update(uint32_t crc, const uint8_t *data, size_t len);
+uint32_t crc32_final(uint32_t crc);
 
-#endif /* CRC32_H */
+#endif
