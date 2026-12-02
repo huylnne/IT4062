@@ -456,6 +456,19 @@ static void sc_get_errors(const char *host, int port) {
     pass();
 }
 
+static void sc_data_join_bad_token(const char *host, int port) {
+    int fd = connect_to(host, port);
+    uint8_t buf[5];
+    buf[0] = 0; /* channel */
+    put_u32(buf + 1, 0xDEADBEEFu); /* token: meaningless, no such session */
+    send_frame(fd, MSG_DATA_JOIN, 0, 0, 999999 /* nonexistent transfer_id */, 0, buf, sizeof buf);
+    frame_header_t h; uint8_t pl[MAX_PAYLOAD]; size_t pl_len;
+    if (recv_frame(fd, 2000, &h, pl, &pl_len) != 1 || h.type != MSG_ERR) fail("expected ERR");
+    if (get_u16(pl) != ERR_BAD_TOKEN) fail("expected BAD_TOKEN");
+    if (!wait_closed(fd, 2000)) fail("expected close");
+    pass();
+}
+
 int main(int argc, char **argv) {
     if (argc != 4) {
         fprintf(stderr, "usage: %s HOST PORT SCENARIO\n", argv[0]);
@@ -483,6 +496,7 @@ int main(int argc, char **argv) {
     else if (strcmp(g_scenario, "share_list2000") == 0) sc_share_list2000(host, port);
     else if (strcmp(g_scenario, "search_case") == 0) sc_search_case(host, port);
     else if (strcmp(g_scenario, "get_errors") == 0) sc_get_errors(host, port);
+    else if (strcmp(g_scenario, "data_join_bad_token") == 0) sc_data_join_bad_token(host, port);
     else fail("unknown scenario");
     return 1; /* unreachable: every sc_* calls pass()/fail() which exit() */
 }
