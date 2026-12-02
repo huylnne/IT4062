@@ -1,5 +1,12 @@
 # Makefile - BTL IT4062 SPEC v2
 # Targets: all (default), test, asan, test-asan, clean. See SPEC 9.2.
+#
+# NOTE (see NOTES.md "binary output location"): the spec's source tree has
+# a tracker/ directory and a peer/ directory, and section 8 writes the CLI
+# usage as "./tracker ..." / "./peer ...". A regular file and a directory
+# cannot share one name in the same parent directory, so the built
+# executables are placed in bin/tracker and bin/peer instead of at the
+# repo root; all Makefile targets, tests and README examples use bin/.
 
 CC      := gcc
 STD     := -std=c11
@@ -10,6 +17,7 @@ CFLAGS  := $(STD) $(WARN) $(OPT) $(DEFS) -Icommon
 LDFLAGS := -pthread
 
 BUILD   := build
+BIN     := bin
 COMMON_SRC  := $(wildcard common/*.c)
 TRACKER_SRC := $(wildcard tracker/*.c)
 PEER_SRC    := $(wildcard peer/*.c)
@@ -18,14 +26,16 @@ COMMON_OBJ  := $(patsubst %.c,$(BUILD)/%.o,$(COMMON_SRC))
 TRACKER_OBJ := $(patsubst %.c,$(BUILD)/%.o,$(TRACKER_SRC))
 PEER_OBJ    := $(patsubst %.c,$(BUILD)/%.o,$(PEER_SRC))
 
-.PHONY: all test test-slow asan test-asan clean
+.PHONY: all test asan test-asan clean
 
-all: tracker peer tests/unit_test tests/fake_peer tests/fake_tracker
+all: $(BIN)/tracker $(BIN)/peer tests/unit_test tests/fake_peer tests/fake_tracker
 
-tracker: $(TRACKER_OBJ) $(COMMON_OBJ)
+$(BIN)/tracker: $(TRACKER_OBJ) $(COMMON_OBJ)
+	@mkdir -p $(BIN)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
-peer: $(PEER_OBJ) $(COMMON_OBJ)
+$(BIN)/peer: $(PEER_OBJ) $(COMMON_OBJ)
+	@mkdir -p $(BIN)
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
 tests/unit_test: $(BUILD)/tests/unit_test.o $(COMMON_OBJ)
@@ -51,14 +61,16 @@ test: all
 	exit $$fail
 
 asan:
-	$(MAKE) BUILD=build-asan CFLAGS="$(STD) $(WARN) -O0 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(DEFS) -Icommon" LDFLAGS="-pthread -fsanitize=address,undefined" \
-		tracker-asan peer-asan tests/unit_test-asan tests/fake_peer-asan tests/fake_tracker-asan
+	$(MAKE) BUILD=build-asan BIN=bin-asan CFLAGS="$(STD) $(WARN) -O0 -g -fsanitize=address,undefined -fno-omit-frame-pointer $(DEFS) -Icommon" LDFLAGS="-pthread -fsanitize=address,undefined" \
+		bin-asan/tracker bin-asan/peer tests/unit_test-asan tests/fake_peer-asan tests/fake_tracker-asan
 
-tracker-asan: $(patsubst %.c,build-asan/%.o,$(TRACKER_SRC)) $(patsubst %.c,build-asan/%.o,$(COMMON_SRC))
-	$(CC) $(CFLAGS) -o tracker-asan $^ $(LDFLAGS)
+bin-asan/tracker: $(patsubst %.c,build-asan/%.o,$(TRACKER_SRC)) $(patsubst %.c,build-asan/%.o,$(COMMON_SRC))
+	@mkdir -p bin-asan
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
-peer-asan: $(patsubst %.c,build-asan/%.o,$(PEER_SRC)) $(patsubst %.c,build-asan/%.o,$(COMMON_SRC))
-	$(CC) $(CFLAGS) -o peer-asan $^ $(LDFLAGS)
+bin-asan/peer: $(patsubst %.c,build-asan/%.o,$(PEER_SRC)) $(patsubst %.c,build-asan/%.o,$(COMMON_SRC))
+	@mkdir -p bin-asan
+	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
 
 tests/unit_test-asan: build-asan/tests/unit_test.o $(patsubst %.c,build-asan/%.o,$(COMMON_SRC))
 	$(CC) $(CFLAGS) -o $@ $^ $(LDFLAGS)
@@ -74,14 +86,14 @@ build-asan/%.o: %.c
 	$(CC) $(CFLAGS) -c -o $@ $<
 
 test-asan: asan
-	ASAN_TRACKER=tracker-asan ASAN_PEER=peer-asan tests/unit_test-asan
+	tests/unit_test-asan
 	@for s in tests/e2e_*.sh; do \
 		[ -e "$$s" ] || continue; \
-		TRACKER_BIN=./tracker-asan PEER_BIN=./peer-asan bash $$s || exit 1; \
+		TRACKER_BIN=$(CURDIR)/bin-asan/tracker PEER_BIN=$(CURDIR)/bin-asan/peer bash $$s || exit 1; \
 	done
 
 clean:
-	rm -rf build build-asan tracker peer tracker-asan peer-asan \
+	rm -rf build build-asan bin bin-asan \
 		tests/unit_test tests/fake_peer tests/fake_tracker \
 		tests/unit_test-asan tests/fake_peer-asan tests/fake_tracker-asan \
 		/tmp/btl-test-*
