@@ -2,6 +2,7 @@
 #include "conn.h"
 #include "crc32.h"
 #include <string.h>
+#include <sys/socket.h>
 
 void conn_table_init(conn_table_t *ct, int max_conn) {
     memset(ct, 0, sizeof *ct);
@@ -85,4 +86,12 @@ int conn_enqueue_frame(conn_t *c, uint8_t type, uint8_t flags, uint8_t rwnd,
 int conn_enqueue_raw(conn_t *c, const uint8_t *frame_bytes, size_t len) {
     if (bq_size(&c->sendq) + len > SEND_QUEUE_MAX) return -1;
     return bq_append(&c->sendq, frame_bytes, len);
+}
+
+void conn_try_flush(conn_t *c) {
+    if (!c->in_use || c->fd < 0) return;
+    const uint8_t *data = bq_data(&c->sendq);
+    if (!data) return;
+    ssize_t n = send(c->fd, data, bq_size(&c->sendq), MSG_NOSIGNAL);
+    if (n > 0) bq_consume(&c->sendq, (size_t)n);
 }

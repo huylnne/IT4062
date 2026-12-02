@@ -52,4 +52,14 @@ int link_send_cancel(peer_ctx_t *ctx, uint32_t tid);
 int link_send_frame(peer_ctx_t *ctx, uint8_t type, uint8_t flags,
                      uint32_t tid, const uint8_t *payload, size_t len);
 
+/* Blocks (bounded by timeout_ms) until the control link's send queue has
+ * fully drained to the socket, or the link dies. Used right before a
+ * download/upload session closes its *data* channels, so a final OK/ERR
+ * on the control channel has a much better chance of reaching the Tracker
+ * before the data channels' EOF does (SPEC 7.6 step 4 / 7.8): the Tracker
+ * would otherwise sometimes see the data-channel close first and mistake
+ * a clean finish for CHANNEL_LOST. This is a best-effort mitigation, not
+ * a protocol guarantee -- see NOTES.md. */
+void link_flush_blocking(peer_ctx_t *ctx, int timeout_ms);
+
 #endif

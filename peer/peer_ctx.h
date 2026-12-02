@@ -98,6 +98,8 @@ typedef struct {
 
 /* ---- upload (source) session (SPEC 7.5) ---- */
 
+#define UPLOAD_READAHEAD_MAX 16 /* SPEC 7.5: stall the read-ahead at 16 queued chunks per channel */
+
 typedef enum { CHUNK_UNSENT = 0, CHUNK_INFLIGHT, CHUNK_ACKED } src_chunk_state_t;
 
 typedef struct {
@@ -108,7 +110,11 @@ typedef struct {
     uint32_t rwnd;     /* most recent window from peer, slots */
     recv_buf_t rb;
     byte_queue_t sendq;
-    uint32_t pending_chunks[16]; int pending_count; /* read-ahead queue, SPEC 7.5 */
+    /* Read-ahead queue (SPEC 7.5): up to UPLOAD_READAHEAD_MAX real chunk
+     * ids, plus room for exactly one trailing DONE_MARKER appended once
+     * reading finishes -- sized +1 so that case never overflows even when
+     * a channel's chunk count is itself an exact multiple of the cap. */
+    uint32_t pending_chunks[UPLOAD_READAHEAD_MAX + 1]; int pending_count;
 } upload_channel_t;
 
 typedef struct {

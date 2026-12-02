@@ -8,6 +8,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/types.h>
 #include "protocol.h"
 
 /* ---- big-endian integer helpers ---- */
@@ -59,7 +60,8 @@ int get_str(const uint8_t *buf, size_t avail, size_t *off,
 /* ---- receive buffer / frame splitter (SPEC 3.2) ---- */
 typedef struct {
     uint8_t  data[RECV_BUF];
-    size_t   len;            /* bytes currently buffered */
+    size_t   len;            /* bytes written so far (append position) */
+    size_t   off;            /* bytes already consumed from the front */
     long     partial_since_ms; /* 0 = not currently mid-frame, else start time */
 } recv_buf_t;
 
@@ -72,8 +74,11 @@ int recvbuf_append(recv_buf_t *rb, const uint8_t *data, size_t n);
 
 /* Tries to extract one complete frame from the front of the buffer.
  * On success: returns 1, fills *hdr, sets *payload to point inside rb->data
- * (valid until the next recvbuf_* call) and consumes the frame (shifts the
- * remainder down). Sets rb->partial_since_ms appropriately.
+ * (valid until the buffer is next compacted -- i.e. until the next
+ * recvbuf_append or recvbuf_read_fd call; a further recvbuf_extract call
+ * alone never invalidates it, since consumed frames are only reclaimed by
+ * advancing an internal offset, not by shifting memory). Sets
+ * rb->partial_since_ms appropriately.
  * On header/content validation failure: returns -1 and *err_code is set to
  * the appropriate ERR_* code (connection must be closed by caller).
  * If not enough data yet: returns 0 (and starts the partial timer when the
@@ -81,5 +86,15 @@ int recvbuf_append(recv_buf_t *rb, const uint8_t *data, size_t n);
 int recvbuf_extract(recv_buf_t *rb, frame_header_t *hdr,
                      const uint8_t **payload, int is_data_conn,
                      long now_ms, int *err_code);
+
+/* Reads once from fd directly into the unused tail of the buffer (no
+ * separate scratch-buffer + recvbuf_append step, which could overflow:
+ * a read() can return up to its request size even when the buffer
+ * already holds a partial frame left over from a previous read). Returns
+ * what read() returned (>0 bytes, 0 for EOF, -1 for error with errno
+ * set), and on success (>0) also advances rb->len. Returns -2 without
+ * calling read() if the buffer has no room at all (never happens for a
+ * conforming peer, since RECV_BUF always fits one full max-size frame). */
+ssize_t recvbuf_read_fd(recv_buf_t *rb, int fd);
 
 #endif /* BTL_FRAME_H */

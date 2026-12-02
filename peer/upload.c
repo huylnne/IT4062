@@ -163,6 +163,9 @@ void upload_on_abort(peer_ctx_t *ctx, uint32_t tid, uint16_t reason) {
 static void abort_local(peer_ctx_t *ctx, upload_session_t *s, uint16_t code) {
     uint8_t buf[2]; put_u16(buf, code);
     link_send_frame(ctx, MSG_ERR, 0, s->tid, buf, 2);
+    /* Best-effort: give the ERR a head start over our own data channels'
+     * EOF, see link_flush_blocking's doc comment. */
+    link_flush_blocking(ctx, 200);
     print_stats(s);
     printf("SENT_ABORTED tid=%u reason=%s\n", s->tid, err_code_name(code));
     teardown(s);
@@ -243,7 +246,7 @@ static void read_ahead(upload_session_t *s) {
     if (s->read_done) return;
     while (s->next_read_chunk < s->total_chunks) {
         int c = (int)(s->next_read_chunk % (uint32_t)s->streams);
-        if (s->ch[c].pending_count >= 16) return; /* stall whole session, SPEC 7.5 */
+        if (s->ch[c].pending_count >= UPLOAD_READAHEAD_MAX) return; /* stall whole session, SPEC 7.5 */
         uint32_t k = s->next_read_chunk;
         uint32_t len = (k == s->total_chunks - 1) ?
             (uint32_t)(s->size - (uint64_t)(s->total_chunks - 1) * CHUNK_SIZE) : CHUNK_SIZE;
@@ -293,21 +296,8 @@ static void handle_channel_frame(peer_ctx_t *ctx, upload_session_t *s, int c,
     }
 }
 
-static void service_channel_readable(peer_ctx_t *ctx, upload_session_t *s, int c, long now) {
+static void drain_channel_frames(peer_ctx_t *ctx, upload_session_t *s, int c, long now) {
     upload_channel_t *ch = &s->ch[c];
-    uint8_t buf[MAX_PAYLOAD];
-    for (int i = 0; i < READ_BURST; i++) {
-        ssize_t n = read(ch->fd, buf, sizeof buf);
-        if (n > 0) {
-            if (recvbuf_append(&ch->rb, buf, (size_t)n) != 0) { abort_local(ctx, s, ERR_CHANNEL_LOST); return; }
-        } else if (n == 0) { abort_local(ctx, s, ERR_CHANNEL_LOST); return; }
-        else {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-            if (errno == EINTR) { i--; continue; }
-            abort_local(ctx, s, ERR_CHANNEL_LOST); return;
-        }
-        if (n < (ssize_t)sizeof buf) break;
-    }
     for (;;) {
         frame_header_t hdr; const uint8_t *payload; int err = 0;
         int r = recvbuf_extract(&ch->rb, &hdr, &payload, 0, now, &err);
@@ -315,6 +305,29 @@ static void service_channel_readable(peer_ctx_t *ctx, upload_session_t *s, int c
         if (r < 0) { abort_local(ctx, s, ERR_CHANNEL_LOST); return; }
         handle_channel_frame(ctx, s, c, &hdr, payload, now);
         if (!s->in_use) return;
+    }
+}
+
+/* See tracker/main.c's drain_frames/service_readable split: frames must be
+ * extracted after every individual read(), not only once at the end of
+ * the burst, since a data channel can carry several full-size CHUNK
+ * frames back to back and RECV_BUF only holds a handful of them. */
+static void service_channel_readable(peer_ctx_t *ctx, upload_session_t *s, int c, long now) {
+    for (int i = 0; i < READ_BURST; i++) {
+        upload_channel_t *ch = &s->ch[c];
+        size_t cap_before = RECV_BUF - ch->rb.len;
+        ssize_t n = recvbuf_read_fd(&ch->rb, ch->fd);
+        if (n > 0) {
+            /* appended in place */
+        } else if (n == 0 || n == -2) { abort_local(ctx, s, ERR_CHANNEL_LOST); return; }
+        else {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            if (errno == EINTR) { i--; continue; }
+            abort_local(ctx, s, ERR_CHANNEL_LOST); return;
+        }
+        drain_channel_frames(ctx, s, c, now);
+        if (!s->in_use) return;
+        if ((size_t)n < cap_before) break;
     }
 }
 
@@ -328,7 +341,8 @@ static void service_channel_writable(upload_channel_t *ch) {
     }
     const uint8_t *data = bq_data(&ch->sendq);
     if (!data) return;
-    ssize_t n = send(ch->fd, data, bq_size(&ch->sendq), MSG_NOSIGNAL);
+    size_t sz = bq_size(&ch->sendq);
+    ssize_t n = send(ch->fd, data, sz, MSG_NOSIGNAL);
     if (n > 0) bq_consume(&ch->sendq, (size_t)n);
 }
 

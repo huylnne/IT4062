@@ -427,22 +427,11 @@ void link_on_writable(peer_ctx_t *ctx, long now) {
     }
 }
 
-void link_on_readable(peer_ctx_t *ctx, long now) {
+/* Extracts and dispatches every complete frame currently buffered; see
+ * tracker/main.c's drain_frames for why this must run after every
+ * individual read() rather than only once at the end of a read burst. */
+static void link_drain_frames(peer_ctx_t *ctx, long now) {
     link_ctx_t *lk = &ctx->link;
-    uint8_t buf[MAX_PAYLOAD];
-    for (int i = 0; i < READ_BURST; i++) {
-        ssize_t n = read(lk->fd, buf, sizeof buf);
-        if (n > 0) {
-            if (recvbuf_append(&lk->rb, buf, (size_t)n) != 0) { link_handle_disconnect(ctx, now); return; }
-        } else if (n == 0) {
-            link_handle_disconnect(ctx, now); return;
-        } else {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-            if (errno == EINTR) { i--; continue; }
-            link_handle_disconnect(ctx, now); return;
-        }
-        if (n < (ssize_t)sizeof buf) break;
-    }
     for (;;) {
         frame_header_t hdr; const uint8_t *payload; int err = 0;
         int r = recvbuf_extract(&lk->rb, &hdr, &payload, 0, now, &err);
@@ -491,6 +480,26 @@ void link_on_readable(peer_ctx_t *ctx, long now) {
     }
 }
 
+void link_on_readable(peer_ctx_t *ctx, long now) {
+    link_ctx_t *lk = &ctx->link;
+    for (int i = 0; i < READ_BURST; i++) {
+        size_t cap_before = RECV_BUF - lk->rb.len;
+        ssize_t n = recvbuf_read_fd(&lk->rb, lk->fd);
+        if (n > 0) {
+            /* appended in place */
+        } else if (n == 0 || n == -2) {
+            link_handle_disconnect(ctx, now); return;
+        } else {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            if (errno == EINTR) { i--; continue; }
+            link_handle_disconnect(ctx, now); return;
+        }
+        link_drain_frames(ctx, now);
+        if (lk->fd < 0) return;
+        if ((size_t)n < cap_before) break;
+    }
+}
+
 void link_on_error(peer_ctx_t *ctx, long now) {
     link_handle_disconnect(ctx, now);
 }
@@ -522,6 +531,18 @@ void link_handle_disconnect(peer_ctx_t *ctx, long now) {
     if (bi >= BACKOFF_TABLE_LEN) bi = BACKOFF_TABLE_LEN - 1;
     if (bi < 0) bi = 0;
     lk->reconnect_at_ms = now + BACKOFF_TABLE[bi];
+}
+
+void link_flush_blocking(peer_ctx_t *ctx, int timeout_ms) {
+    link_ctx_t *lk = &ctx->link;
+    if (lk->fd < 0) return;
+    long deadline = now_ms() + timeout_ms;
+    while (bq_size(&lk->sendq) > 0 && now_ms() < deadline) {
+        struct pollfd pfd = { .fd = lk->fd, .events = POLLOUT };
+        int pr = poll(&pfd, 1, 50);
+        if (pr > 0 && (pfd.revents & POLLOUT)) link_on_writable(ctx, now_ms());
+        if (lk->fd < 0) return;
+    }
 }
 
 void link_run_timers(peer_ctx_t *ctx, long now) {

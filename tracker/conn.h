@@ -81,4 +81,14 @@ int conn_enqueue_frame(conn_t *c, uint8_t type, uint8_t flags, uint8_t rwnd,
  * so CRC/rwnd bytes are forwarded unmodified per SPEC 3.3). */
 int conn_enqueue_raw(conn_t *c, const uint8_t *frame_bytes, size_t len);
 
+/* Makes one best-effort attempt to send() whatever is currently queued for
+ * c, right now, synchronously. Used so a just-enqueued session-final OK/
+ * ERR/ABORT has a chance to actually leave the socket before the data
+ * channels of the very same session get closed a moment later -- closing
+ * those is otherwise immediate (session_teardown doesn't wait for a poll
+ * cycle), while a merely-enqueued control frame would otherwise sit
+ * unsent until the next poll() iteration, so the data channels' FIN could
+ * reach the peer before its own control message does. Never blocks. */
+void conn_try_flush(conn_t *c);
+
 #endif

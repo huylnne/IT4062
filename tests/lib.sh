@@ -76,13 +76,31 @@ wait_for_line() {
     return 1
 }
 
+# wait_for_absence FILE TIMEOUT_SECS -- true if FILE does not exist within
+# the timeout (polls, since teardown can finish a hair after its own log
+# line is flushed and visible to us).
+wait_for_absence() {
+    local file="$1" timeout="${2:-2}"
+    local waited=0
+    while [ "$waited" -lt $((timeout*10)) ]; do
+        [ -e "$file" ] || return 0
+        sleep 0.1
+        waited=$((waited+1))
+    done
+    [ -e "$file" ] && return 1
+    return 0
+}
+
 start_peer() {
     # start_peer NAME PORT DL_DIR [EXTRA_ARGS...]
     local name="$1" port="$2" dl="$3"; shift 3
     local logfile="$TEST_TMP/peer_${name}.log"
     local fifo="$TEST_TMP/peer_${name}.in"
     mkfifo "$fifo"
-    ( exec 3<>"$fifo"; "$PEER_BIN" --tracker "127.0.0.1:$port" --user "$name" --dl "$dl" "$@" <&3 >"$logfile" 2>>"$TEST_TMP/peer_${name}.err" ) &
+    # The final `exec` replaces the subshell's own process image with the
+    # peer binary, so $! below is the real peer's PID (not a wrapper whose
+    # death would orphan the actual binary instead of killing it).
+    ( exec 3<>"$fifo"; exec "$PEER_BIN" --tracker "127.0.0.1:$port" --user "$name" --dl "$dl" "$@" <&3 >"$logfile" 2>>"$TEST_TMP/peer_${name}.err" ) &
     local pid=$!
     BG_PIDS+=("$pid")
     eval "PEER_${name}_PID=$pid"

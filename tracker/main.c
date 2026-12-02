@@ -40,28 +40,8 @@ static int make_listen_socket(int port, int *out_fd) {
 
 /* Reads as many bytes as available (up to READ_BURST reads) from fd into
  * conn's receive buffer and dispatches every complete frame found. */
-static void service_readable(tracker_ctx_t *ctx, int idx, int is_data, long now) {
+static void drain_frames(tracker_ctx_t *ctx, int idx, int is_data, long now) {
     conn_t *c = &ctx->conns.conns[idx];
-    uint8_t buf[MAX_PAYLOAD];
-    for (int burst = 0; burst < READ_BURST; burst++) {
-        ssize_t n = read(c->fd, buf, sizeof buf);
-        if (n > 0) {
-            if (recvbuf_append(&c->rb, buf, (size_t)n) != 0) {
-                tracker_begin_close(ctx, idx, now);
-                return;
-            }
-        } else if (n == 0) {
-            tracker_begin_close(ctx, idx, now);
-            return;
-        } else {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-            if (errno == EINTR) { burst--; continue; }
-            tracker_begin_close(ctx, idx, now);
-            return;
-        }
-        if (n < (ssize_t)sizeof buf) break; /* likely drained the socket */
-    }
-
     for (;;) {
         if (!c->in_use || c->pending_close) return;
         frame_header_t hdr; const uint8_t *payload; int err = 0;
@@ -106,6 +86,38 @@ static void service_readable(tracker_ctx_t *ctx, int idx, int is_data, long now)
         } else {
             handle_data_frame(ctx, idx, &hdr, payload, now);
         }
+    }
+}
+
+/* Reads as many bytes as available (up to READ_BURST reads) from fd into
+ * conn's receive buffer and dispatches every complete frame found. Frames
+ * are drained after every individual read(), not only once at the end:
+ * a data connection can carry many back-to-back full-size CHUNK frames,
+ * and RECV_BUF only holds a handful of them, so waiting until the whole
+ * burst finished before extracting would overflow the buffer. */
+static void service_readable(tracker_ctx_t *ctx, int idx, int is_data, long now) {
+    for (int burst = 0; burst < READ_BURST; burst++) {
+        conn_t *c = &ctx->conns.conns[idx];
+        ssize_t n = recvbuf_read_fd(&c->rb, c->fd);
+        if (n > 0) {
+            /* appended in place by recvbuf_read_fd */
+        } else if (n == 0) {
+            tracker_begin_close(ctx, idx, now);
+            return;
+        } else if (n == -2) {
+            /* buffer already full with no complete frame extractable: a
+             * conforming peer never causes this (RECV_BUF fits one max
+             * frame), so treat it as a protocol violation. */
+            tracker_begin_close(ctx, idx, now);
+            return;
+        } else {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            if (errno == EINTR) { burst--; continue; }
+            tracker_begin_close(ctx, idx, now);
+            return;
+        }
+        drain_frames(ctx, idx, is_data, now);
+        if (!ctx->conns.conns[idx].in_use || ctx->conns.conns[idx].pending_close) return;
     }
 }
 
@@ -212,10 +224,21 @@ int main(int argc, char **argv) {
             }
         }
 
+        /* Two passes: CONTROL/NEW conns before DATA conns. This matters
+         * when a session finishes right as the downloader closes its data
+         * channels (SPEC 7.6 step 4): its final OK/ERR arrives on the
+         * control channel at essentially the same moment as the data
+         * channels' EOF. Processing control events first lets the session
+         * be closed via the normal OK/ERR path before the data-channel
+         * closures are seen, so they are harmlessly ignored (session no
+         * longer in_use) instead of being mistaken for CHANNEL_LOST. */
+        for (int pass = 0; pass < 2; pass++) {
         for (int p = 1; p < nfds; p++) {
             int idx = conn_for_pfd[p];
             conn_t *c = &ctx.conns.conns[idx];
             if (!c->in_use) continue;
+            int is_data_pass = (c->kind == CONN_DATA);
+            if ((pass == 0 && is_data_pass) || (pass == 1 && !is_data_pass)) continue;
             if (pfds[p].revents & (POLLHUP | POLLERR)) {
                 tracker_begin_close(&ctx, idx, now);
                 continue;
@@ -225,6 +248,7 @@ int main(int argc, char **argv) {
             if (pfds[p].revents & POLLIN) {
                 service_readable(&ctx, idx, c->kind == CONN_DATA, now);
             }
+        }
         }
 
         tracker_run_timers(&ctx, now);

@@ -8,6 +8,7 @@
 #include <string.h>
 #include <stdio.h>
 #include <unistd.h>
+#include <errno.h>
 
 void tracker_ctx_init(tracker_ctx_t *ctx, int max_conn) {
     conn_table_init(&ctx->conns, max_conn);
@@ -67,6 +68,10 @@ static void session_teardown(tracker_ctx_t *ctx, int idx, notify_a_t na,
         conn_enqueue_frame(&ctx->conns.conns[s->conn_b], MSG_ABORT, 0, 0,
                             s->transfer_id, 0, reason, 2);
     }
+    /* Give the just-enqueued control message(s) a head start over the data
+     * channels' imminent close (see conn_try_flush's doc comment). */
+    if (s->conn_a >= 0) conn_try_flush(&ctx->conns.conns[s->conn_a]);
+    if (s->conn_b >= 0) conn_try_flush(&ctx->conns.conns[s->conn_b]);
     close_session_data_conns(ctx, idx, now);
     session_release(&ctx->sessions, idx);
 }
@@ -332,6 +337,13 @@ static void handle_session_ok_err(tracker_ctx_t *ctx, int idx, const frame_heade
                 conn_enqueue_frame(&ctx->conns.conns[s->conn_b], MSG_ERR, 0, 0,
                                    hdr->transfer_id, 0, payload, len);
         }
+        /* Give the just-enqueued forwarded message a head start over the
+         * data channels' imminent close (see conn_try_flush's doc comment):
+         * without this, the peer on the other end reliably sees its data
+         * channels get EOF'd before the control message (which was only
+         * just queued, not yet sent) arrives, and mistakes a clean finish
+         * for CHANNEL_LOST. */
+        if (s->conn_b >= 0) conn_try_flush(&ctx->conns.conns[s->conn_b]);
         close_session_data_conns(ctx, sidx, now);
         session_release(&ctx->sessions, sidx);
     } else if (idx == s->conn_b) {
@@ -346,6 +358,7 @@ static void handle_session_ok_err(tracker_ctx_t *ctx, int idx, const frame_heade
                     conn_enqueue_frame(&ctx->conns.conns[s->conn_a], MSG_ERR, 0, 0,
                                        hdr->transfer_id, 0, payload, len);
             }
+            if (s->conn_a >= 0) conn_try_flush(&ctx->conns.conns[s->conn_a]);
             close_session_data_conns(ctx, sidx, now);
             session_release(&ctx->sessions, sidx);
         }
@@ -497,7 +510,18 @@ void tracker_begin_close(tracker_ctx_t *ctx, int idx, long now) {
         }
     } else if (c->kind == CONN_DATA) {
         if (c->session_idx >= 0 && ctx->sessions.sessions[c->session_idx].in_use) {
-            session_teardown(ctx, c->session_idx, NOTIFY_A_ERR, NOTIFY_B_ABORT, ERR_CHANNEL_LOST, now);
+            session_t *s = &ctx->sessions.sessions[c->session_idx];
+            /* Don't escalate to CHANNEL_LOST immediately: SPEC 7.6 step 4
+             * has the downloader close its data channels right after
+             * sending the final OK/ERR on the (separate) control channel,
+             * so a graceful data-conn close can race that control message.
+             * Give it a short grace window; if the control message's own
+             * handling closes the session first, this becomes a no-op
+             * (session no longer in_use by the time the timer checks). */
+            if (!s->data_closed_pending) {
+                s->data_closed_pending = 1;
+                s->data_closed_grace_until_ms = now + 300;
+            }
         }
     }
     conn_mark_close(c, now);
@@ -535,6 +559,10 @@ void tracker_run_timers(tracker_ctx_t *ctx, long now) {
     for (int i = 0; i < MAX_SESSIONS; i++) {
         session_t *s = &ctx->sessions.sessions[i];
         if (!s->in_use) continue;
+        if (s->data_closed_pending && now >= s->data_closed_grace_until_ms) {
+            session_teardown(ctx, i, NOTIFY_A_ERR, NOTIFY_B_ABORT, ERR_CHANNEL_LOST, now);
+            continue;
+        }
         if (s->state == SESSION_OPENING && (now - s->created_at_ms) > DATA_JOIN_TIMEOUT) {
             session_teardown(ctx, i, NOTIFY_A_ERR, NOTIFY_B_ABORT, ERR_DATA_JOIN_TIMEOUT, now);
             continue;

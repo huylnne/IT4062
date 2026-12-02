@@ -4,6 +4,7 @@
  */
 #include "frame.h"
 #include <string.h>
+#include <unistd.h>
 
 void put_u16(uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)(v >> 8);
@@ -127,20 +128,46 @@ int get_str(const uint8_t *buf, size_t avail, size_t *off,
 
 void recvbuf_init(recv_buf_t *rb) {
     rb->len = 0;
+    rb->off = 0;
     rb->partial_since_ms = 0;
 }
 
+/* Reclaims space by sliding the unconsumed region [off,len) down to 0.
+ * Must only be called when the caller no longer needs any previously
+ * returned payload pointer (i.e. not from inside recvbuf_extract itself:
+ * doing so there would invalidate the very payload it is about to return,
+ * since the unconsumed region generally extends past the just-extracted
+ * frame's payload bytes -- this was a real bug once, see git history). */
+static void recvbuf_compact(recv_buf_t *rb) {
+    if (rb->off == 0) return;
+    size_t used = rb->len - rb->off;
+    if (used > 0) memmove(rb->data, rb->data + rb->off, used);
+    rb->len = used;
+    rb->off = 0;
+}
+
 int recvbuf_append(recv_buf_t *rb, const uint8_t *data, size_t n) {
-    if (rb->len + n > RECV_BUF) return -1;
+    if (RECV_BUF - rb->len < n) recvbuf_compact(rb);
+    if (RECV_BUF - rb->len < n) return -1;
     memcpy(rb->data + rb->len, data, n);
     rb->len += n;
     return 0;
 }
 
+ssize_t recvbuf_read_fd(recv_buf_t *rb, int fd) {
+    if (RECV_BUF - rb->len < 1) recvbuf_compact(rb);
+    size_t cap = RECV_BUF - rb->len;
+    if (cap == 0) return -2;
+    ssize_t n = read(fd, rb->data + rb->len, cap);
+    if (n > 0) rb->len += (size_t)n;
+    return n;
+}
+
 int recvbuf_extract(recv_buf_t *rb, frame_header_t *hdr,
                      const uint8_t **payload, int is_data_conn,
                      long now_ms, int *err_code) {
-    if (rb->len == 0) {
+    size_t avail = rb->len - rb->off;
+    if (avail == 0) {
         rb->partial_since_ms = 0;
         return 0;
     }
@@ -152,25 +179,27 @@ int recvbuf_extract(recv_buf_t *rb, frame_header_t *hdr,
         return -1;
     }
 
-    if (rb->len < HEADER_LEN) return 0;
+    if (avail < HEADER_LEN) return 0;
 
     frame_header_t h;
-    frame_header_decode(rb->data, &h);
+    frame_header_decode(rb->data + rb->off, &h);
     int v = frame_header_validate(&h, is_data_conn);
     if (v != 0) {
         *err_code = v;
         return -1;
     }
     size_t total = HEADER_LEN + h.length;
-    if (rb->len < total) return 0;
+    if (avail < total) return 0;
 
     *hdr = h;
-    *payload = rb->data + HEADER_LEN;
+    *payload = rb->data + rb->off + HEADER_LEN;
 
-    /* shift remainder down */
-    size_t remain = rb->len - total;
-    if (remain > 0) memmove(rb->data, rb->data + total, remain);
-    rb->len = remain;
+    /* Consume by advancing the read offset only -- no memmove here, so the
+     * payload pointer just handed to the caller stays valid (see
+     * recvbuf_compact's comment). The buffer is reclaimed lazily, next
+     * time more room is needed to append. */
+    rb->off += total;
+    size_t remain = rb->len - rb->off;
     rb->partial_since_ms = (remain > 0) ? now_ms : 0;
     return 1;
 }

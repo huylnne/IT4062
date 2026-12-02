@@ -79,6 +79,9 @@ static int quota_for(download_session_t *s) { return RWND_SLOTS / s->streams; }
 
 static void teardown(peer_ctx_t *ctx, int delete_part) {
     download_session_t *s = &ctx->download;
+    /* Best-effort: give a just-queued OK/ERR a head start over the data
+     * channels' EOF, see link_flush_blocking's doc comment. */
+    link_flush_blocking(ctx, 200);
     if (s->writer_started) {
         writer_stop(s);
         s->writer_started = 0;
@@ -387,22 +390,9 @@ static void handle_channel_frame(peer_ctx_t *ctx, int c, const frame_header_t *h
     missing_detect(s, c, k);
 }
 
-static void service_channel_readable(peer_ctx_t *ctx, int c) {
+static void drain_channel_frames(peer_ctx_t *ctx, int c) {
     download_session_t *s = &ctx->download;
     download_channel_t *ch = &s->ch[c];
-    uint8_t buf[MAX_PAYLOAD];
-    for (int i = 0; i < READ_BURST; i++) {
-        ssize_t n = read(ch->fd, buf, sizeof buf);
-        if (n > 0) {
-            if (recvbuf_append(&ch->rb, buf, (size_t)n) != 0) { fail_download(ctx, "CHANNEL_LOST"); return; }
-        } else if (n == 0) { fail_download(ctx, "CHANNEL_LOST"); return; }
-        else {
-            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
-            if (errno == EINTR) { i--; continue; }
-            fail_download(ctx, "CHANNEL_LOST"); return;
-        }
-        if (n < (ssize_t)sizeof buf) break;
-    }
     for (;;) {
         frame_header_t hdr; const uint8_t *payload; int err = 0;
         int r = recvbuf_extract(&ch->rb, &hdr, &payload, 0, now_ms(), &err);
@@ -410,6 +400,30 @@ static void service_channel_readable(peer_ctx_t *ctx, int c) {
         if (r < 0) { fail_download(ctx, "CHANNEL_LOST"); return; }
         handle_channel_frame(ctx, c, &hdr, payload);
         if (!ctx->download_active) return;
+    }
+}
+
+/* See tracker/main.c's drain_frames/service_readable split for why frames
+ * must be extracted after every individual read(), not only once at the
+ * end of the burst: a data channel can carry several full-size CHUNK
+ * frames back to back, and RECV_BUF only holds a handful of them. */
+static void service_channel_readable(peer_ctx_t *ctx, int c) {
+    for (int i = 0; i < READ_BURST; i++) {
+        download_session_t *s = &ctx->download;
+        download_channel_t *ch = &s->ch[c];
+        size_t cap_before = RECV_BUF - ch->rb.len;
+        ssize_t n = recvbuf_read_fd(&ch->rb, ch->fd);
+        if (n > 0) {
+            /* appended in place */
+        } else if (n == 0 || n == -2) { fail_download(ctx, "CHANNEL_LOST"); return; }
+        else {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) break;
+            if (errno == EINTR) { i--; continue; }
+            fail_download(ctx, "CHANNEL_LOST"); return;
+        }
+        drain_channel_frames(ctx, c);
+        if (!ctx->download_active) return;
+        if ((size_t)n < cap_before) break;
     }
 }
 

@@ -35,6 +35,15 @@ typedef struct {
 
     long created_at_ms;
     long last_relay_ms;
+
+    /* Grace period after a data conn closes gracefully (SPEC 7.6 step 4
+     * closes data channels right after sending the final OK/ERR on the
+     * control channel -- that control message can race the data channels'
+     * own EOF across separate TCP connections). Give the control message
+     * a short window to arrive and close the session normally before
+     * escalating to CHANNEL_LOST. */
+    int data_closed_pending;
+    long data_closed_grace_until_ms;
 } session_t;
 
 typedef struct {
