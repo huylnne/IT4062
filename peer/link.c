@@ -446,6 +446,15 @@ static void link_drain_frames(peer_ctx_t *ctx, long now) {
                 lk->ever_joined = 1;
                 lk->state = LINK_SYNCING;
                 lk->resync_idx = 0;
+                /* last_recv_ms/last_send_ms must be re-based to "now" on
+                 * every (re)connect, not just the very first one: otherwise
+                 * a reconnect after more than PEER_SILENCE_TIMEOUT of
+                 * downtime inherits a stale last_recv_ms from the old
+                 * connection, and the very next link_run_timers() tick
+                 * immediately treats the fresh connection as silent and
+                 * disconnects it again -- an infinite RECONNECTED/
+                 * TRACKER_LOST loop. */
+                lk->last_recv_ms = lk->last_send_ms = now;
             } else if (hdr.type == MSG_ERR) {
                 uint16_t code = hdr.length >= 2 ? get_u16(payload) : 0;
                 pop_pending(lk);

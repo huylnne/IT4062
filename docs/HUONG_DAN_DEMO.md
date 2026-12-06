@@ -96,36 +96,52 @@ Biến môi trường `PEER_FIXED_WINDOW=W` (đặt trước khi chạy `bin/pee
 phía nguồn dùng cửa sổ cố định W thay vì dùng RWND thật — dùng để so
 sánh hiệu năng RWND vs cửa sổ cố định.
 
-## 4. Kịch bản demo đề xuất (3 terminal)
+## 4. Kịch bản demo đầy đủ (3 terminal)
 
-Chuẩn bị sẵn 1 file để chia sẻ, ví dụ file ~20-50MB:
+Chuẩn bị trước:
+- 3 terminal, tất cả `cd` vào thư mục project đã build (`cd btl` hoặc
+  thư mục repo tương ứng).
+- 1 file để chia sẻ. Có thể dùng file thật của m, hoặc tạo file giả
+  ~20-50MB để test nhanh:
+  ```sh
+  head -c 30000000 /dev/urandom > /tmp/demo_file.bin
+  ```
+  Dưới đây dùng `/tmp/demo_file.bin` làm ví dụ — thay bằng đường dẫn
+  thật nếu dùng file của m (tên có dấu/khoảng trắng vẫn chạy được,
+  không cần ngoặc kép).
 
+Click đúng cửa sổ terminal trước khi gõ, và luôn đợi chương trình in
+xong phản hồi của lệnh trước rồi mới gõ lệnh tiếp theo.
+
+### Bước 1 — Khởi động Tracker
+
+**Terminal 1:**
 ```sh
-head -c 30000000 /dev/urandom > /tmp/demo_file.bin
-```
-
-**Terminal 1 — Tracker:**
-
-```sh
-cd btl
 bin/tracker --port 9000
 ```
+Kỳ vọng: `TRACKER_READY port=9000`. Để terminal này chạy xuyên suốt,
+không gõ gì thêm vào đây.
 
-**Terminal 2 — alice (nguồn):**
+### Bước 2 — alice chia sẻ file (demo cơ bản)
 
+**Terminal 2:**
 ```sh
-cd btl
 bin/peer --tracker 127.0.0.1:9000 --user alice --dl dl_alice
+```
+Đợi `READY user=alice`, rồi gõ:
+```
 share /tmp/demo_file.bin
 ```
+Kỳ vọng: `SHARED demo_file.bin 30000000`
 
-Kỳ vọng thấy: `SHARED demo_file.bin 30000000`
+### Bước 3 — bob tải về, dùng 4 kênh song song (demo multi-stream)
 
-**Terminal 3 — bob (tải về):**
-
+**Terminal 3:**
 ```sh
-cd btl
-bin/peer --tracker 127.0.0.1:9000 --user bob --dl dl_bob
+bin/peer --tracker 127.0.0.1:9000 --user bob --dl dl_bob --streams 4
+```
+Đợi `READY user=bob`, rồi gõ lần lượt:
+```
 list
 get alice demo_file.bin
 status
@@ -135,53 +151,77 @@ Kỳ vọng thấy lần lượt:
 ```
 FILE alice 30000000 demo_file.bin
 LIST_END 1
-GET_STARTED tid=1 name=demo_file.bin size=30000000 chunks=1831 streams=...
+GET_STARTED tid=1 name=demo_file.bin size=30000000 chunks=1831 streams=4
 PROGRESS name=demo_file.bin pct=.. chunks=../1831 rate_mbs=..
 ...
 DOWNLOADED name=demo_file.bin as=demo_file.bin bytes=30000000 sha256=<64 hex>
 ```
 
-Kiểm tra file tải về đúng:
-
-```sh
-sha256sum /tmp/demo_file.bin dl_bob/demo_file.bin
-```
-→ 2 hash phải trùng nhau.
-
 Bên terminal 2 (alice) sẽ thấy thêm:
 ```
-SEND_START tid=1 name=demo_file.bin requester=bob streams=...
+SEND_START tid=1 name=demo_file.bin requester=bob streams=4
 STATS role=source ...
 SENT_OK tid=1 name=demo_file.bin
 ```
 
-## 5. Các điểm nên trình diễn thêm để làm nổi bật kỹ thuật
+Kiểm tra file tải về đúng (chạy ở terminal bất kỳ đang rảnh, hoặc mở
+thêm 1 terminal phụ):
+```sh
+sha256sum /tmp/demo_file.bin dl_bob/demo_file.bin
+```
+→ 2 hash phải trùng nhau. Đây là phần kết quả quan trọng nhất, nên
+nói rõ với người xem demo.
 
-1. **Đa kênh song song (multi-stream):**
-   Khởi động bob với `--streams 4` rồi `get alice demo_file.bin` — quan
-   sát `streams=4` trong `GET_STARTED`, tốc độ (`rate_mbs`) cao hơn so
-   với 1 kênh.
+### Bước 4 — demo tự phục hồi khi mất/hỏng gói tin (fault injection)
 
-2. **RWND (flow control):** khởi động alice với `PEER_FIXED_WINDOW=8`
-   để so sánh với lần chạy RWND mặc định (không đặt biến môi trường) —
-   chạy cùng 1 file, so `rate_mbs` ở `STATS` cuối.
+Ở terminal 2, gõ `quit` để thoát alice, rồi chạy lại kèm fault:
+```sh
+bin/peer --tracker 127.0.0.1:9000 --user alice --dl dl_alice --fault-drop=3,7 --fault-corrupt=15
+```
+Đợi `READY`, gõ lại:
+```
+share /tmp/demo_file.bin
+```
 
-3. **Tự phục hồi khi mất/hỏng chunk:** khởi động alice kèm
-   `--fault-drop=3,7 --fault-corrupt=15`, tải lại file — vẫn
-   `DOWNLOADED` đúng sha256, vì bob tự gửi `NACK`/`REQ_RANGE` để yêu cầu
-   gửi lại các chunk lỗi.
+Ở terminal 3 (bob), `quit` rồi chạy lại, tải lại file:
+```sh
+bin/peer --tracker 127.0.0.1:9000 --user bob --dl dl_bob
+list
+get alice demo_file.bin
+```
+Vẫn kỳ vọng `DOWNLOADED ... sha256=<64 hex>` giống hệt hash gốc, dù
+chunk 3, 7 bị rớt và chunk 15 bị hỏng cố ý — vì bob tự động gửi
+`NACK`/`REQ_RANGE` xin gửi lại, không cần can thiệp tay. Có thể chỉ ra
+cho người xem thấy `nack=` / `req_range=` > 0 trong dòng `STATS` cuối
+(khác với lần chạy ở Bước 3, lúc đó `nack=0 req_range=0`).
 
-4. **Mất kết nối & tự nối lại Tracker:** giữa lúc bob đang tải, tắt
-   Tracker (Ctrl-C ở terminal 1) rồi bật lại — bob tự `PING`/reconnect
-   có backoff mà không cần khởi động lại.
+### Bước 5 — demo mất kết nối Tracker & tự nối lại
 
-5. **Chạy toàn bộ test suite trực tiếp trên màn hình:**
-   ```sh
-   make test
-   ```
-   cho thấy 113 unit test + mọi kịch bản e2e (join, catalog, transfer,
-   flow control RWND, multi-channel, fault injection, reconnect) đều
-   pass.
+Trong lúc bob đang ở giữa một lượt `get` (file càng lớn càng dễ demo,
+vì có thời gian thao tác trước khi tải xong):
+1. Qua terminal 1 (Tracker), bấm `Ctrl-C` để tắt.
+2. Quan sát terminal 2 và 3 tự in `TRACKER_LOST`.
+3. Chạy lại Tracker ở terminal 1: `bin/tracker --port 9000`.
+4. Quan sát terminal 2, 3 tự in `RECONNECTED` sau vài giây (có backoff,
+   không cần khởi động lại peer hay gõ lại lệnh).
+
+### Bước 6 — chạy test suite tự động trên màn hình
+
+Mở thêm 1 terminal (hoặc dùng lại 1 cái đã `quit`):
+```sh
+make test
+```
+Cho người xem thấy 113 unit test + mọi kịch bản e2e (join, catalog,
+transfer, flow control RWND, multi-channel, fault injection,
+reconnect) đều pass — chứng minh có bộ kiểm thử tự động, không chỉ
+test bằng tay.
+
+## 5. Nếu thời gian demo ngắn, ưu tiên theo thứ tự
+
+1. Bước 1-3 (demo cơ bản + đa kênh) — bắt buộc.
+2. Bước 6 (`make test`) — nhanh, ấn tượng, chứng minh có test tự động.
+3. Bước 4 (fault injection) — nếu còn thời gian.
+4. Bước 5 (mất kết nối & tự nối lại) — nếu còn thời gian.
 
 ## 6. Giới hạn cần nói rõ khi demo/báo cáo
 
