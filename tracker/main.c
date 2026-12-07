@@ -19,8 +19,15 @@
 
 static volatile sig_atomic_t g_stop = 0;
 
+/* SIGINT/SIGTERM handler: only sets a flag (async-signal-safe) so the main
+ * poll() loop can exit cleanly on its next iteration instead of tearing down
+ * state from inside a signal handler. */
 static void on_signal(int sig) { (void)sig; g_stop = 1; }
 
+/* Creates, binds, and listens on a TCP socket for `port`, sets SO_REUSEADDR
+ * (so a quick restart isn't blocked by TIME_WAIT) and non-blocking mode.
+ * Returns 0 and writes the fd to *out_fd on success, -1 on any failure
+ * (socket/bind/listen all close the fd before returning). */
 static int make_listen_socket(int port, int *out_fd) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -121,6 +128,10 @@ static void service_readable(tracker_ctx_t *ctx, int idx, int is_data, long now)
     }
 }
 
+/* Called when poll() reports POLLOUT for idx: attempts to drain as much of
+ * the conn's queued send buffer as the socket will currently accept. A
+ * send() error other than EAGAIN/EWOULDBLOCK/EINTR means the peer is gone,
+ * so the conn is scheduled for close. */
 static void service_writable(tracker_ctx_t *ctx, int idx) {
     conn_t *c = &ctx->conns.conns[idx];
     const uint8_t *data = bq_data(&c->sendq);
@@ -138,6 +149,7 @@ int main(int argc, char **argv) {
     int port = 9000;
     int max_conn = MAX_CONN;
 
+    /* Minimal manual argv parsing: --port and --max-conn, both optional. */
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
             port = atoi(argv[++i]);
@@ -179,6 +191,12 @@ int main(int argc, char **argv) {
         pfds[nfds].events = POLLIN;
         nfds++;
 
+        /* Build the pollfd array for this iteration from the live conn
+         * table. conn_for_pfd maps a pfds[] slot back to its conn index so
+         * the event-processing loop below can find the conn_t again.
+         * Per-conn event mask: POLLIN only if not paused (backpressure) and
+         * not already pending_close (except to drain trailing bytes), and
+         * POLLOUT only if there is queued data to send. */
         int limit = max_conn < MAX_CONN ? max_conn : MAX_CONN;
         int conn_for_pfd[MAX_CONN + 1];
         conn_for_pfd[0] = -1;
@@ -204,6 +222,8 @@ int main(int argc, char **argv) {
         now = now_ms();
 
         if (pfds[0].revents & POLLIN) {
+            /* Drain every pending connection in the accept backlog this
+             * iteration (not just one), stopping once accept() would block. */
             for (;;) {
                 struct sockaddr_in cliaddr; socklen_t clilen = sizeof cliaddr;
                 int fd = accept(listen_fd, (struct sockaddr *)&cliaddr, &clilen);
@@ -263,6 +283,7 @@ int main(int argc, char **argv) {
         }
     }
 
+    /* Shutdown: close every live socket and the listener before exiting. */
     for (int i = 0; i < max_conn; i++) {
         if (ctx.conns.conns[i].in_use) close(ctx.conns.conns[i].fd);
     }

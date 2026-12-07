@@ -17,6 +17,9 @@ void session_table_init(session_table_t *st) {
     }
 }
 
+/* Used when handling GET to enforce SESSIONS_PER_SOURCE: counts only
+ * sessions still in progress (OPENING or ACTIVE), not freed ones, where
+ * source_conn is serving as the source side (conn_b). */
 int session_count_for_source(session_table_t *st, int source_conn) {
     int n = 0;
     for (int i = 0; i < MAX_SESSIONS; i++) {
@@ -29,6 +32,9 @@ int session_count_for_source(session_table_t *st, int source_conn) {
     return n;
 }
 
+/* Used when handling GET to enforce the one-concurrent-download-per-peer
+ * rule (BUSY_DOWNLOAD): true if conn_idx is already the downloader (conn_a)
+ * of some in-progress session. */
 int session_downloader_busy(session_table_t *st, int conn_idx) {
     for (int i = 0; i < MAX_SESSIONS; i++) {
         session_t *s = &st->sessions[i];
@@ -40,6 +46,10 @@ int session_downloader_busy(session_table_t *st, int conn_idx) {
     return 0;
 }
 
+/* Finds a free slot, assigns it a fresh unique transfer_id, and sets state
+ * to SESSION_OPENING (waiting for both data channels to DATA_JOIN). Caller
+ * (GET handling) then fills in requester/owner/filename/size/etc. Returns
+ * -1 if MAX_SESSIONS are all in use. */
 int session_alloc(session_table_t *st, long now_ms) {
     for (int i = 0; i < MAX_SESSIONS; i++) {
         if (!st->sessions[i].in_use) {
@@ -58,6 +68,8 @@ int session_alloc(session_table_t *st, long now_ms) {
     return -1;
 }
 
+/* Looks up a session by the transfer_id a DATA_JOIN (or other session-
+ * scoped frame) carries. tid 0 is reserved/invalid and always misses. */
 int session_find(session_table_t *st, uint32_t tid) {
     if (tid == 0) return -1;
     for (int i = 0; i < MAX_SESSIONS; i++) {
@@ -66,6 +78,9 @@ int session_find(session_table_t *st, uint32_t tid) {
     return -1;
 }
 
+/* Frees a session slot for reuse once a transfer completes, errors out, or
+ * is aborted. Only resets the session_t itself; closing/detaching the
+ * associated data/control conns is the caller's responsibility. */
 void session_release(session_table_t *st, int idx) {
     memset(&st->sessions[idx], 0, sizeof st->sessions[idx]);
     for (int c = 0; c < MAX_STREAMS; c++) {

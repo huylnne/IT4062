@@ -25,24 +25,34 @@ void upload_init(peer_ctx_t *ctx) {
     memset(ctx->uploads, 0, sizeof ctx->uploads);
 }
 
+/* Number of upload sessions currently in use; used by main.c's
+ * --exit-when-idle check. */
 int upload_count_active(peer_ctx_t *ctx) {
     int n = 0;
     for (int i = 0; i < SESSIONS_PER_SOURCE; i++) if (ctx->uploads[i].in_use) n++;
     return n;
 }
 
+/* True if some active upload session has this transfer id; lets link.c
+ * route a control-channel session event to upload.c vs download.c without
+ * either module needing to know about the other's session table layout. */
 int upload_owns_tid(peer_ctx_t *ctx, uint32_t tid) {
     for (int i = 0; i < SESSIONS_PER_SOURCE; i++)
         if (ctx->uploads[i].in_use && ctx->uploads[i].tid == tid) return 1;
     return 0;
 }
 
+/* Looks up the in-use upload session owning transfer id `tid`, or NULL. */
 static upload_session_t *find_by_tid(peer_ctx_t *ctx, uint32_t tid) {
     for (int i = 0; i < SESSIONS_PER_SOURCE; i++)
         if (ctx->uploads[i].in_use && ctx->uploads[i].tid == tid) return &ctx->uploads[i];
     return NULL;
 }
 
+/* Opens a non-blocking TCP connection to the Tracker's data port (same
+ * host/port as the control link; the Tracker multiplexes by MSG_DATA_JOIN
+ * payload). Accepts a dotted IP or hostname. Returns the fd (possibly still
+ * connecting) or -1 on failure. */
 static int connect_data(const char *host, int port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -62,6 +72,8 @@ static int connect_data(const char *host, int port) {
     return -1;
 }
 
+/* Builds one protocol frame (header + optional payload, CRC32 over the
+ * payload) and appends its bytes to channel ch's outbound send queue. */
 static void enqueue_ch_frame(upload_channel_t *ch, uint8_t type, uint8_t flags,
                              uint32_t tid, uint32_t cid, const uint8_t *payload, size_t len) {
     uint8_t hdrbuf[HEADER_LEN];
@@ -74,6 +86,9 @@ static void enqueue_ch_frame(upload_channel_t *ch, uint8_t type, uint8_t flags,
     if (len) bq_append(&ch->sendq, payload, len);
 }
 
+/* Closes all of a finished/aborted upload session's data-channel sockets
+ * and the source file, frees its per-chunk tracking arrays, and zeroes the
+ * slot so it can be reused by a later upload_on_send_req. */
 static void teardown(upload_session_t *s) {
     for (int c = 0; c < s->streams; c++) {
         if (s->ch[c].fd >= 0) close(s->ch[c].fd);
@@ -86,11 +101,20 @@ static void teardown(upload_session_t *s) {
     memset(s, 0, sizeof *s);
 }
 
+/* Emits the STATS line summarizing one upload session's lifetime counters,
+ * printed right before any terminal SENT_OK/SENT_ABORTED line. */
 static void print_stats(upload_session_t *s) {
     printf("STATS role=source tid=%u chunks=%u sent=%ld resent=%ld max_inflight=%ld\n",
            s->tid, s->total_chunks, s->sent_frames, s->resent_frames, s->max_inflight_seen);
 }
 
+/* Handles the Tracker's SEND_REQ: validates that the requested file/size/
+ * chunk-count still matches what's actually shared, opens the file, and
+ * starts connecting the `streams` data channels. Replies ERR directly on
+ * the control link for any validation/open failure (no session created in
+ * that case). Allocation of a free session slot assumes the Tracker itself
+ * enforces the SESSIONS_PER_SOURCE cap, so running out of slots here is not
+ * expected in normal operation. */
 void upload_on_send_req(peer_ctx_t *ctx, uint32_t tid, const char *requester, size_t requester_len,
                          const char *filename, size_t filename_len, uint64_t size,
                          uint32_t total_chunks, uint8_t streams, uint32_t token) {
@@ -135,6 +159,8 @@ void upload_on_send_req(peer_ctx_t *ctx, uint32_t tid, const char *requester, si
            tid, (int)filename_len, filename, (int)requester_len, requester, streams);
 }
 
+/* Tracker confirmed the sink received and verified the whole file: print
+ * the final stats/SENT_OK lines and release the session. */
 void upload_on_session_ok(peer_ctx_t *ctx, uint32_t tid) {
     upload_session_t *s = find_by_tid(ctx, tid);
     if (!s) return;
@@ -143,6 +169,9 @@ void upload_on_session_ok(peer_ctx_t *ctx, uint32_t tid) {
     teardown(s);
 }
 
+/* Tracker reported the transfer failed (sink-side error, e.g. hash mismatch
+ * or sink-detected timeout): print stats/SENT_ABORTED with the given reason
+ * and release the session. */
 void upload_on_session_err(peer_ctx_t *ctx, uint32_t tid, uint16_t code) {
     upload_session_t *s = find_by_tid(ctx, tid);
     if (!s) return;
@@ -151,6 +180,9 @@ void upload_on_session_err(peer_ctx_t *ctx, uint32_t tid, uint16_t code) {
     teardown(s);
 }
 
+/* Tracker/requester explicitly cancelled this transfer (reason 0 means
+ * plain CANCELLED rather than an error code); print stats/SENT_ABORTED and
+ * release the session. */
 void upload_on_abort(peer_ctx_t *ctx, uint32_t tid, uint16_t reason) {
     upload_session_t *s = find_by_tid(ctx, tid);
     if (!s) return;
@@ -160,6 +192,11 @@ void upload_on_abort(peer_ctx_t *ctx, uint32_t tid, uint16_t reason) {
     teardown(s);
 }
 
+/* Source-side decision to give up on a session (e.g. retry limit hit, local
+ * file I/O error, channel lost): notifies the Tracker with MSG_ERR so it
+ * can inform the sink, then tears the session down locally. Unlike
+ * upload_on_session_err/_abort, this path originates here rather than being
+ * reported by the Tracker. */
 static void abort_local(peer_ctx_t *ctx, upload_session_t *s, uint16_t code) {
     uint8_t buf[2]; put_u16(buf, code);
     link_send_frame(ctx, MSG_ERR, 0, s->tid, buf, 2);
@@ -171,6 +208,10 @@ static void abort_local(peer_ctx_t *ctx, upload_session_t *s, uint16_t code) {
     teardown(s);
 }
 
+/* Re-reads chunk k from disk and re-sends it on its owning channel (channel
+ * = k % streams, fixed for the chunk's whole lifetime), bumping its retry
+ * counter. Aborts the session with ERR_TIMEOUT once MAX_RETRIES is
+ * exceeded, since further resends are assumed futile. */
 static void resend_chunk(peer_ctx_t *ctx, upload_session_t *s, uint32_t k, long now) {
     int c = (int)(k % (uint32_t)s->streams);
     s->chunk_retries[k]++;
@@ -189,6 +230,13 @@ static void resend_chunk(peer_ctx_t *ctx, upload_session_t *s, uint32_t k, long 
     s->sent_frames++; s->resent_frames++;
 }
 
+/* Drains channel c's read-ahead queue onto the wire, up to the smaller of
+ * its equal-share quota (RWND_SLOTS/streams) and the peer-advertised rwnd
+ * (or the --fault-fixed-window override), and while the outbound socket
+ * buffer (sendq) stays under SOURCE_QUEUE_PAUSE. Also applies fault
+ * injection (first-send corrupt/drop) per chunk. A DONE_MARKER entry means
+ * "send the MSG_DONE for this channel"; it's always last and consumed once
+ * reached. */
 static void try_send_pending(peer_ctx_t *ctx, upload_session_t *s, int c, long now) {
     upload_channel_t *ch = &s->ch[c];
     if (!ch->joined) return;
@@ -242,6 +290,14 @@ static void try_send_pending(peer_ctx_t *ctx, upload_session_t *s, int c, long n
     }
 }
 
+/* Reads sequentially ahead of what's been queued per channel, feeding the
+ * running SHA-256 of the whole file as it goes, so hashing never needs a
+ * second pass over the file. Stalls the *entire* session (not just one
+ * channel) once any channel's pending_chunks queue reaches
+ * UPLOAD_READAHEAD_MAX, to bound memory use while still reading strictly in
+ * chunk order (SPEC 7.5). Once every chunk has been queued, finalizes the
+ * hash and appends a DONE_MARKER to every channel's queue. read_done==2 is
+ * a distinct sentinel meaning "aborted due to a read error", not "finished". */
 static void read_ahead(upload_session_t *s) {
     if (s->read_done) return;
     while (s->next_read_chunk < s->total_chunks) {
@@ -264,6 +320,13 @@ static void read_ahead(upload_session_t *s) {
     }
 }
 
+/* Dispatches one received frame on channel c of the sink's data connection:
+ * MSG_OK marks the channel joined (so try_send_pending may start using it);
+ * MSG_ERR means the sink gave up on the channel; MSG_ACK retires an
+ * in-flight chunk (unless it's a bare FLAG_WINDOW_UPDATE); MSG_NACK and
+ * MSG_REQ_RANGE both trigger immediate resends of still-in-flight chunks
+ * (the latter covers a whole [first,last] range with a stride, used for
+ * sparse loss reports). */
 static void handle_channel_frame(peer_ctx_t *ctx, upload_session_t *s, int c,
                                   const frame_header_t *hdr, const uint8_t *payload, long now) {
     upload_channel_t *ch = &s->ch[c];
@@ -296,6 +359,11 @@ static void handle_channel_frame(peer_ctx_t *ctx, upload_session_t *s, int c,
     }
 }
 
+/* Repeatedly extracts and dispatches complete frames already buffered in
+ * channel c's recv_buf (recvbuf_extract returns 0 once none remain). A
+ * framing/protocol error (r < 0) aborts the whole session as channel-lost,
+ * since the stream is no longer parseable; bails out early if handling a
+ * frame already tore the session down (s->in_use cleared). */
 static void drain_channel_frames(peer_ctx_t *ctx, upload_session_t *s, int c, long now) {
     upload_channel_t *ch = &s->ch[c];
     for (;;) {
@@ -331,6 +399,10 @@ static void service_channel_readable(peer_ctx_t *ctx, upload_session_t *s, int c
     }
 }
 
+/* Handles POLLOUT on a channel's socket: if connect() was still pending,
+ * checks SO_ERROR to see if it succeeded (closing the fd on failure, which
+ * then shows up to the caller as fd == -1); otherwise pushes as much of the
+ * send queue onto the socket as the kernel will currently accept. */
 static void service_channel_writable(upload_channel_t *ch) {
     if (ch->connecting) {
         int err = 0; socklen_t elen = sizeof err;
@@ -346,6 +418,9 @@ static void service_channel_writable(upload_channel_t *ch) {
     if (n > 0) bq_consume(&ch->sendq, (size_t)n);
 }
 
+/* Registers every active upload channel's fd with the main poll() loop,
+ * always watching for readability and additionally for writability while
+ * connecting or with unsent bytes queued. */
 void upload_collect_pollfds(peer_ctx_t *ctx, int (*add)(void *user, int fd, short events), void *user) {
     for (int i = 0; i < SESSIONS_PER_SOURCE; i++) {
         upload_session_t *s = &ctx->uploads[i];
@@ -360,6 +435,11 @@ void upload_collect_pollfds(peer_ctx_t *ctx, int (*add)(void *user, int fd, shor
     }
 }
 
+/* Main-loop dispatch for one ready fd: finds which upload session/channel
+ * owns it and services it. A freshly-connected channel (connecting flag
+ * clears after service_channel_writable's SO_ERROR check) immediately
+ * enqueues its MSG_DATA_JOIN handshake (channel index + session token) so
+ * the sink can associate this socket with the right transfer/channel. */
 void upload_on_fd_event(peer_ctx_t *ctx, int fd, short revents, long now) {
     for (int i = 0; i < SESSIONS_PER_SOURCE; i++) {
         upload_session_t *s = &ctx->uploads[i];
@@ -383,6 +463,10 @@ void upload_on_fd_event(peer_ctx_t *ctx, int fd, short revents, long now) {
     }
 }
 
+/* Per-tick upkeep for every active upload session: keep reading ahead,
+ * flush whatever can now be sent per channel, and time out chunks that have
+ * been in flight too long (CHUNK_ACK_TIMEOUT) by resending them. Also
+ * implements --fault-close-channel for testing (SPEC 8.3). */
 void upload_run_timers(peer_ctx_t *ctx, long now) {
     for (int i = 0; i < SESSIONS_PER_SOURCE; i++) {
         upload_session_t *s = &ctx->uploads[i];
@@ -421,4 +505,7 @@ void upload_run_timers(peer_ctx_t *ctx, long now) {
     }
 }
 
+/* Unused hook kept for interface symmetry with download.c; connect
+ * progress for upload channels is instead handled inline in
+ * upload_on_fd_event via service_channel_writable. */
 void upload_on_connect_progress(peer_ctx_t *ctx, long now) { (void)ctx; (void)now; }

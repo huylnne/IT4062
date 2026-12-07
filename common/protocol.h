@@ -22,16 +22,16 @@
 #define MAX_CATALOG      4096
 #define MAX_CONN         512
 #define MAX_SESSIONS     128
-#define SESSIONS_PER_SOURCE 2
-#define LIST_ENTRIES_PER_FRAME 200
-#define READ_BURST       16
+#define SESSIONS_PER_SOURCE 2 /* cap on concurrent downloads one source peer serves */
+#define LIST_ENTRIES_PER_FRAME 200 /* paging size for MSG_LIST_RESP, so one listing never exceeds MAX_PAYLOAD */
+#define READ_BURST       16 /* max read()/recvbuf_read_fd calls per fd per event-loop iteration, to keep one busy peer from starving others */
 
 /* ---- 2.2 window and channels ---- */
-#define RWND_SLOTS            32
-#define INITIAL_WINDOW        8
+#define RWND_SLOTS            32 /* highest value a receive window (rwnd byte) can advertise */
+#define INITIAL_WINDOW        8  /* rwnd a receiver starts advertising before any ACK feedback */
 #define MAX_STREAMS           8
 #define DEFAULT_STREAMS       4
-#define MULTI_STREAM_MIN_SIZE 1048576u
+#define MULTI_STREAM_MIN_SIZE 1048576u /* below this file size, splitting into multiple DATA streams isn't worth the overhead */
 #define MAX_RETRIES           3
 
 /* ---- 2.3 queues ---- */

@@ -17,15 +17,22 @@
 #include <poll.h>
 #include <signal.h>
 
+/* Set by SIGINT/SIGTERM so the poll loop below exits cleanly instead of
+ * dying mid-write; async-signal-safe since it only touches a sig_atomic_t. */
 static volatile sig_atomic_t g_stop = 0;
 static void on_signal(int sig) { (void)sig; g_stop = 1; }
 
+/* Adapter passed to upload_collect_pollfds/download_collect_pollfds so those
+ * modules can append their data-channel fds to main's single pollfd array
+ * without knowing its layout or remaining capacity. */
 typedef struct {
     struct pollfd *pfds;
     int *n;
     int cap;
 } collector_t;
 
+/* Callback matching the (fd, events)-adding signature expected by upload/
+ * download collectors above; returns -1 instead of overflowing `pfds`. */
 static int collector_add(void *user, int fd, short events) {
     collector_t *c = (collector_t *)user;
     if (*c->n >= c->cap) return -1;
@@ -35,9 +42,14 @@ static int collector_add(void *user, int fd, short events) {
     return 0;
 }
 
+/* Accumulates partial CLI command lines across read() calls on stdin (which
+ * may deliver less than a full line at a time). */
 static char g_linebuf[1 << 20];
 static size_t g_linebuf_len = 0;
 
+/* Splits a chunk of raw stdin bytes into complete lines and dispatches each
+ * one to cli_handle_line, stripping a trailing '\r' for CRLF input. Bytes
+ * past the buffer capacity are silently dropped rather than overflowing. */
 static void process_stdin_bytes(peer_ctx_t *ctx, const char *data, size_t n) {
     for (size_t i = 0; i < n; i++) {
         char c = data[i];
@@ -61,6 +73,9 @@ int main(int argc, char **argv) {
     int exit_when_idle = 0;
     fault_opts_t fault; fault_init(&fault);
 
+    /* Minimal hand-rolled argv parser: recognized flags consume their
+     * value argument (if any); anything fault_parse_arg doesn't recognize
+     * either falls into a known flag above or triggers the usage message. */
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--tracker") == 0 && i + 1 < argc) tracker_arg = argv[++i];
         else if (strcmp(argv[i], "--user") == 0 && i + 1 < argc) user_arg = argv[++i];
@@ -82,6 +97,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "--tracker and --user are required\n");
         return 1;
     }
+    /* Test-only override (SPEC 8.3): forces a fixed send window regardless
+     * of the peer-reported rwnd, independent of the --fault-* CLI flags. */
     const char *fixed_window_env = getenv("PEER_FIXED_WINDOW");
     if (fixed_window_env) fault.fixed_window = atoi(fixed_window_env);
 
@@ -111,14 +128,21 @@ int main(int argc, char **argv) {
     }
     printf("READY user=%s\n", user_arg);
 
+    /* Single-threaded event loop (SPEC 7.4/8.2): one poll() call per tick
+     * covering stdin (CLI), the tracker control link, and every upload/
+     * download data-channel fd; the writer thread's wake-pipe is folded in
+     * via download_collect_pollfds. */
     while (!g_stop) {
         struct pollfd pfds[8 + 2 * MAX_STREAMS * (SESSIONS_PER_SOURCE + 1) + 4];
         int n = 0;
         collector_t col = { pfds, &n, (int)(sizeof pfds / sizeof pfds[0]) };
 
+        /* stdin is omitted once at EOF so poll() doesn't keep firing on it. */
         int stdin_slot = -1;
         if (!ctx.stdin_eof) { pfds[n].fd = 0; pfds[n].events = POLLIN; stdin_slot = n; n++; }
 
+        /* Control link only polled while connected; link_want_pollout tells
+         * us whether there's queued outbound data waiting for writability. */
         int link_slot = -1;
         if (ctx.link.fd >= 0) {
             pfds[n].fd = ctx.link.fd;
@@ -137,6 +161,8 @@ int main(int argc, char **argv) {
             break;
         }
 
+        /* Read and line-split any new CLI input; a 0-byte/negative read
+         * (peer stdin closed) just marks EOF rather than exiting right away. */
         if (stdin_slot >= 0 && (pfds[stdin_slot].revents & (POLLIN | POLLHUP))) {
             char buf[65536];
             ssize_t r = read(0, buf, sizeof buf);
@@ -144,6 +170,8 @@ int main(int argc, char **argv) {
             else ctx.stdin_eof = 1;
         }
 
+        /* Control-link readiness: errors/hangup take priority over normal
+         * read/write handling since the link is unusable once either fires. */
         if (link_slot >= 0) {
             short rev = pfds[link_slot].revents;
             if (rev & (POLLHUP | POLLERR)) link_on_error(&ctx, now);
@@ -153,6 +181,9 @@ int main(int argc, char **argv) {
             }
         }
 
+        /* Remaining fds are data channels (upload/download) or the writer
+         * wake-pipe; both modules are offered every event and each ignores
+         * fds it doesn't own. */
         for (int p = 0; p < n; p++) {
             if (p == stdin_slot || p == link_slot) continue;
             if (pfds[p].revents == 0) continue;
@@ -160,10 +191,15 @@ int main(int argc, char **argv) {
             download_on_fd_event(&ctx, pfds[p].fd, pfds[p].revents, now);
         }
 
+        /* Periodic work independent of poll() events: retries, timeouts,
+         * reconnect backoff. */
         link_run_timers(&ctx, now);
         upload_run_timers(&ctx, now);
         download_run_timers(&ctx, now);
 
+        /* --exit-when-idle (used by test harnesses): once stdin is closed
+         * and there's no pending tracker command or active transfer left,
+         * terminate instead of idling forever. */
         if (ctx.exit_when_idle && ctx.stdin_eof &&
             ctx.link.pending_count == 0 && !download_is_active(&ctx) &&
             upload_count_active(&ctx) == 0) {

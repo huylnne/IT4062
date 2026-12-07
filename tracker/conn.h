@@ -53,6 +53,8 @@ typedef struct {
     int listen_fd;
 } conn_table_t;
 
+/* Zeroes the table, records the effective connection-count limit (from
+ * --max-conn), and marks every slot's fd/session_idx as unused (-1). */
 void conn_table_init(conn_table_t *ct, int max_conn);
 
 /* Finds a free slot and initializes it for fd. Returns slot index, or -1 if

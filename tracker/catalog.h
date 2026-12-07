@@ -24,6 +24,7 @@ typedef struct {
     int count;              /* number of live entries */
 } catalog_t;
 
+/* Zeroes the catalog (all entries free, count 0). Call once at startup. */
 void catalog_init(catalog_t *cat);
 
 /* Returns 1 if (owner,filename) already present. */

@@ -16,6 +16,12 @@ typedef struct {
     int disk_delay_ms;
 } writer_arg_t;
 
+/* Writer thread body: waits on job_cv for jobs, pwrite()s each one's slot
+ * data to the right file offset (chunk * CHUNK_SIZE), optionally sleeping
+ * first to simulate slow disk I/O (--fault-disk-delay, SPEC 8.3), then
+ * posts the outcome to result_q and pings wake_pipe so the main thread's
+ * poll() notices without busy-waiting. Exits once job_quit is set and the
+ * job queue has drained. */
 static void *writer_main(void *argp) {
     writer_arg_t *arg = (writer_arg_t *)argp;
     download_session_t *s = arg->s;
@@ -101,6 +107,10 @@ void writer_stop(download_session_t *s) {
     s->writer_started = 0;
 }
 
+/* Pushes slot onto the job ring (tail = job_head + job_count, mod
+ * RWND_SLOTS) and wakes the writer thread. Caller (main thread) guarantees
+ * the ring never overflows since slots_count == RWND_SLOTS caps how many
+ * chunks can be in flight at once. */
 void writer_submit(download_session_t *s, int slot) {
     pthread_mutex_lock(&s->job_mu);
     int idx = (s->job_head + s->job_count) % RWND_SLOTS;
@@ -110,6 +120,10 @@ void writer_submit(download_session_t *s, int slot) {
     pthread_mutex_unlock(&s->job_mu);
 }
 
+/* Main thread: pops every pending write result off result_q (non-blocking,
+ * returns once empty), frees each slot and decrements the owning channel's
+ * `used` count, and updates chunk_state to DL_RECEIVED on success or sets
+ * had_io_error on a failed pwrite. */
 void writer_drain_results(download_session_t *s) {
     for (;;) {
         pthread_mutex_lock(&s->job_mu);

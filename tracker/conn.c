@@ -14,6 +14,11 @@ void conn_table_init(conn_table_t *ct, int max_conn) {
     }
 }
 
+/* Finds the first free slot within the effective max_conn limit (ignoring
+ * any slots beyond it, even if MAX_CONN is larger) and initializes it fresh
+ * for the just-accept()ed fd: kind starts as CONN_NEW (not yet classified as
+ * CONTROL or DATA until the first frame is handled). Returns -1 if every
+ * slot up to the limit is in use, so the caller must close() fd itself. */
 int conn_alloc(conn_table_t *ct, int fd) {
     int limit = ct->max_conn < MAX_CONN ? ct->max_conn : MAX_CONN;
     for (int i = 0; i < limit; i++) {
@@ -32,12 +37,19 @@ int conn_alloc(conn_table_t *ct, int fd) {
     return -1;
 }
 
+/* Idempotent: only the first call sets the 1s grace deadline, so repeated
+ * close triggers (e.g. an error during the grace period) don't push the
+ * deadline back out. The conn stays readable/writable until the deadline or
+ * until its send queue drains, whichever comes first (checked in main.c). */
 void conn_mark_close(conn_t *c, long now) {
     if (c->pending_close) return;
     c->pending_close = 1;
     c->pending_close_deadline_ms = now + 1000;
 }
 
+/* Frees the send-queue buffer and resets the slot to all-zero/unused so
+ * conn_alloc() can reuse it. The fd itself must already be close()'d by the
+ * caller (this function never touches the socket). */
 void conn_release(conn_table_t *ct, int idx) {
     (void)ct;
     conn_t *c = &ct->conns[idx];
@@ -47,6 +59,9 @@ void conn_release(conn_table_t *ct, int idx) {
     c->session_idx = -1;
 }
 
+/* Linear scan for an active, joined CONTROL connection with this username.
+ * Used to resolve a GET's target owner/source into a live conn index, and to
+ * reject a JOIN with a username already in use. */
 int conn_find_by_username(conn_table_t *ct, const char *name, size_t len) {
     if (len > USER_MAX_LEN) return -1;
     int limit = ct->max_conn < MAX_CONN ? ct->max_conn : MAX_CONN;
@@ -61,6 +76,12 @@ int conn_find_by_username(conn_table_t *ct, const char *name, size_t len) {
     return -1;
 }
 
+/* Builds a complete frame (header + payload) for a message the Tracker
+ * itself generates (control replies like OK/ERR, or data-channel control
+ * frames), computing the CRC32 over the payload, and appends it to c's send
+ * queue. Rejects the frame (-1) if it would push the queue past
+ * SEND_QUEUE_MAX instead of growing unbounded; the caller decides how to
+ * react (e.g. close a stalled connection). */
 int conn_enqueue_frame(conn_t *c, uint8_t type, uint8_t flags, uint8_t rwnd,
                         uint32_t transfer_id, uint32_t chunk_id,
                         const uint8_t *payload, size_t len) {
@@ -83,11 +104,19 @@ int conn_enqueue_frame(conn_t *c, uint8_t type, uint8_t flags, uint8_t rwnd,
     return 0;
 }
 
+/* Same queue-size guard as conn_enqueue_frame, but for bytes that are
+ * already a fully-formed frame (header included) read verbatim off another
+ * connection -- used for relaying CHUNK/ACK/NACK/etc. between the two data
+ * channels of a session without re-encoding or recomputing CRC. */
 int conn_enqueue_raw(conn_t *c, const uint8_t *frame_bytes, size_t len) {
     if (bq_size(&c->sendq) + len > SEND_QUEUE_MAX) return -1;
     return bq_append(&c->sendq, frame_bytes, len);
 }
 
+/* See conn.h for why this exists: a single non-blocking best-effort send()
+ * so a just-enqueued frame gets a chance to hit the wire immediately rather
+ * than waiting for the next poll() iteration. Any bytes not sent stay queued
+ * and will go out normally on the next POLLOUT. */
 void conn_try_flush(conn_t *c) {
     if (!c->in_use || c->fd < 0) return;
     const uint8_t *data = bq_data(&c->sendq);

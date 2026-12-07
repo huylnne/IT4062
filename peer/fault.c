@@ -3,10 +3,14 @@
 #include <stdlib.h>
 #include <string.h>
 
+/* Zeroes all fault options: no drops/corruption/delay/close by default. */
 void fault_init(fault_opts_t *f) {
     memset(f, 0, sizeof *f);
 }
 
+/* Helper for the common "--flag=<int>" argument shape: if arg starts with
+ * prefix, parses the remainder as an int into *out and returns 1; otherwise
+ * leaves *out untouched and returns 0. */
 static int parse_prefixed_int(const char *arg, const char *prefix, int *out) {
     size_t plen = strlen(prefix);
     if (strncmp(arg, prefix, plen) != 0) return 0;
@@ -14,6 +18,11 @@ static int parse_prefixed_int(const char *arg, const char *prefix, int *out) {
     return 1;
 }
 
+/* Recognizes one --fault-* CLI argument and fills the corresponding field.
+ * --fault-drop= takes a comma-separated list of chunk ids (first send of
+ * each is silently dropped); the rest take a single int. Returns 0 (and
+ * leaves f untouched) for anything else so main.c can fall through to its
+ * own usage error. */
 int fault_parse_arg(fault_opts_t *f, const char *arg) {
     if (strncmp(arg, "--fault-drop=", 13) == 0) {
         const char *p = arg + 13;
@@ -39,6 +48,9 @@ int fault_parse_arg(fault_opts_t *f, const char *arg) {
     return 0;
 }
 
+/* Caller is expected to only act on this for a chunk's *first* send
+ * (checked via chunk_retries == 0 at the call site in upload.c), so a
+ * dropped chunk still gets through once resent. */
 int fault_should_drop(const fault_opts_t *f, uint32_t chunk_id) {
     for (int i = 0; i < f->drop_count; i++) if (f->drop_chunks[i] == chunk_id) return 1;
     return 0;

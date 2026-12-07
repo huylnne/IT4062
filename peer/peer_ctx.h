@@ -32,6 +32,9 @@ typedef enum {
 
 #define PENDING_CMD_MAX 256
 
+/* One CLI command awaiting the Tracker's reply; link_ctx_t.pending is a ring
+ * of these so several commands (e.g. multiple SHAREs) can be in flight at
+ * once over the single control connection. */
 typedef struct {
     pending_cmd_kind_t kind;
     char owner[USER_MAX_LEN + 1]; int owner_len;
@@ -44,6 +47,9 @@ typedef struct {
     int is_search;
 } pending_cmd_t;
 
+/* Control connection to the Tracker: connection state machine, the pending
+ * command ring (one entry per in-flight CLI command awaiting a reply), and
+ * reconnect/backoff bookkeeping. Exactly one of these exists per peer process. */
 typedef struct {
     int fd; /* -1 when disconnected */
     link_state_t state;
@@ -60,7 +66,7 @@ typedef struct {
     long reconnect_at_ms;
     int name_taken_retry; /* 1 when waiting out NAME_TAKEN_RETRY instead of backoff */
 
-    pending_cmd_t pending[PENDING_CMD_MAX];
+    pending_cmd_t pending[PENDING_CMD_MAX]; /* ring buffer, head/count below */
     int pending_head, pending_count;
 
     int resync_idx; /* SYNCING: next shares[] entry to (re)SHARE */
@@ -71,6 +77,8 @@ typedef struct {
 
 #define SHARES_MAX 4096
 
+/* One locally shared file: real on-disk path plus the metadata (filename,
+ * size) advertised to the Tracker. `in_use` marks free slots for reuse. */
 typedef struct {
     int in_use;
     char path[4096];
@@ -78,6 +86,8 @@ typedef struct {
     uint64_t size;
 } share_entry_t;
 
+/* Fixed-capacity table of this peer's shared files (RAM only, not persisted;
+ * re-advertised to the Tracker on reconnect via resync_idx above). */
 typedef struct {
     share_entry_t entries[SHARES_MAX];
     int count;
@@ -87,6 +97,9 @@ typedef struct {
 
 #define FAULT_DROP_MAX 16
 
+/* CLI-configurable knobs (--fault-*) used only for testing: simulate packet
+ * loss, corruption, latency, and abrupt channel loss so the retransmission/
+ * NACK/REQ_RANGE logic can be exercised deterministically. */
 typedef struct {
     uint32_t drop_chunks[FAULT_DROP_MAX]; int drop_count;
     int has_corrupt; uint32_t corrupt_chunk;
@@ -102,6 +115,8 @@ typedef struct {
 
 typedef enum { CHUNK_UNSENT = 0, CHUNK_INFLIGHT, CHUNK_ACKED } src_chunk_state_t;
 
+/* One of up to MAX_STREAMS parallel data connections carrying a slice of
+ * an upload's chunks (chunk k goes out on channel k % streams). */
 typedef struct {
     int fd;            /* data connection fd, -1 until connected */
     int connecting;    /* connect() in progress */
@@ -117,6 +132,8 @@ typedef struct {
     uint32_t pending_chunks[UPLOAD_READAHEAD_MAX + 1]; int pending_count;
 } upload_channel_t;
 
+/* One active "source" (sender) transfer: the file being read, its N data
+ * channels, and per-chunk state used for retransmission/ACK tracking. */
 typedef struct {
     int in_use;
     uint32_t tid;
@@ -148,6 +165,9 @@ typedef struct {
 
 typedef enum { DL_MISSING = 0, DL_REQUESTED, DL_WRITING, DL_RECEIVED } sink_chunk_state_t;
 
+/* One of up to MAX_STREAMS parallel data connections receiving a slice of a
+ * download's chunks; `quota` caps how many slots/chunks this channel may
+ * have outstanding at once (an equal share of RWND_SLOTS). */
 typedef struct {
     int fd;
     int connecting;
@@ -162,6 +182,10 @@ typedef struct {
     byte_queue_t sendq;
 } download_channel_t;
 
+/* One active "sink" (receiver) transfer: the in-progress .part file, its N
+ * data channels, per-chunk state, and the writer-thread job/result rings
+ * used to hand received chunk bytes off to the disk-writer thread. At most
+ * one of these is active per peer (see peer_ctx_t.download below). */
 typedef struct {
     int in_use;
     uint32_t tid;
@@ -219,6 +243,8 @@ typedef struct {
 
 /* ---- overall peer context ---- */
 
+/* Top-level state for one running peer process; a single static instance
+ * lives in main.c and is threaded through every module as `ctx`. */
 typedef struct {
     link_ctx_t link;
     shares_list_t shares;

@@ -34,6 +34,8 @@ int link_parse_tracker_addr(link_ctx_t *lk, const char *hostport) {
     return 0;
 }
 
+/* Initializes link state before the first connect attempt: fd=-1 /
+ * DISCONNECTED, send/recv buffers ready, username copied in for JOIN. */
 void link_init(link_ctx_t *lk, const char *username) {
     memset(lk, 0, sizeof *lk);
     lk->fd = -1;
@@ -44,6 +46,10 @@ void link_init(link_ctx_t *lk, const char *username) {
     recvbuf_init(&lk->rb);
 }
 
+/* Opens a non-blocking TCP connection to the Tracker's control port
+ * (hostname or dotted IPv4, like download.c's connect_data). On success
+ * stores the fd in lk->fd (connect may still be completing
+ * asynchronously); on failure returns -1 without touching lk->fd. */
 static int do_connect(link_ctx_t *lk) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -68,6 +74,9 @@ static int do_connect(link_ctx_t *lk) {
     return -1;
 }
 
+/* Clears send/receive buffers and the pending-command FIFO before a fresh
+ * (re)connect attempt, so stale queued bytes/commands from the old
+ * connection don't leak into the new one. */
 static void reset_link_io(link_ctx_t *lk) {
     bq_free(&lk->sendq);
     bq_init(&lk->sendq);
@@ -75,6 +84,10 @@ static void reset_link_io(link_ctx_t *lk) {
     lk->pending_head = lk->pending_count = 0;
 }
 
+/* Encodes and enqueues a raw frame (header + payload, with CRC32 computed
+ * here) onto the control link's send queue; the actual socket write
+ * happens later via link_on_writable. Returns -1 if the link is down or
+ * the queue append fails (e.g. OOM). */
 int link_send_frame(peer_ctx_t *ctx, uint8_t type, uint8_t flags, uint32_t tid,
                      const uint8_t *payload, size_t len) {
     link_ctx_t *lk = &ctx->link;
@@ -91,6 +104,10 @@ int link_send_frame(peer_ctx_t *ctx, uint8_t type, uint8_t flags, uint32_t tid,
     return 0;
 }
 
+/* Pushes a pending_cmd_t onto the tail of the FIFO ring buffer (array-based
+ * circular queue). The FIFO lets the peer match an asynchronous Tracker
+ * reply back to the request that caused it (Tracker replies in order, one
+ * per request), since the control channel is otherwise request-less. */
 static void push_pending(link_ctx_t *lk, pending_cmd_t *pc) {
     if (lk->pending_count >= PENDING_CMD_MAX) return; /* drop silently: shouldn't happen in practice */
     int idx = (lk->pending_head + lk->pending_count) % PENDING_CMD_MAX;
@@ -98,17 +115,23 @@ static void push_pending(link_ctx_t *lk, pending_cmd_t *pc) {
     lk->pending_count++;
 }
 
+/* Returns the oldest still-unanswered pending command (the next reply is
+ * assumed to answer this one), or NULL if none are outstanding. */
 static pending_cmd_t *front_pending(link_ctx_t *lk) {
     if (lk->pending_count == 0) return NULL;
     return &lk->pending[lk->pending_head];
 }
 
+/* Removes the oldest pending command once its reply has been handled. */
 static void pop_pending(link_ctx_t *lk) {
     if (lk->pending_count == 0) return;
     lk->pending_head = (lk->pending_head + 1) % PENDING_CMD_MAX;
     lk->pending_count--;
 }
 
+/* Sends MSG_JOIN with this peer's username and registers a PCMD_JOIN
+ * pending command so the OK/ERR reply can drive the JOINING->SYNCING/
+ * DISCONNECTED transition. */
 int link_send_join(peer_ctx_t *ctx) {
     link_ctx_t *lk = &ctx->link;
     uint8_t buf[1 + USER_MAX_LEN];
@@ -189,11 +212,29 @@ int link_send_cancel(peer_ctx_t *ctx, uint32_t tid) {
 
 /* ---- reply / event dispatch ---- */
 
+/* Prints a one-line ERR report to the user for a failed request. pc is
+ * currently unused (kept for a future per-command-kind message) -- msg is
+ * a short human-readable hint about which operation failed. */
 static void print_err_line(const pending_cmd_t *pc, uint16_t code, const char *msg) {
     (void)pc;
     printf("ERR %s %s\n", err_code_name(code), msg ? msg : "");
 }
 
+/* Matches an incoming reply-type frame to the oldest pending command and
+ * acts on it:
+ *  - LIST/SEARCH: accumulates FILE_... lines from (possibly multiple)
+ *    LIST_RESP frames and only pops the pending command once
+ *    FLAG_LAST_FRAME is seen (the catalog can span more than one frame).
+ *  - GET: GET_OK hands off to download_on_get_ok to actually start the
+ *    session; BUSY reports the owner peer is already at its upload-session
+ *    limit.
+ *  - generic OK: pops and performs the kind-specific side effect (JOIN
+ *    transitions link state to SYNCING to begin share resync; SHARE/
+ *    UNSHARE commit the pending change to the local shares list only now,
+ *    i.e. on Tracker confirmation, never speculatively).
+ *  - generic ERR: pops and prints the error; a JOIN failing with
+ *    ERR_NAME_TAKEN during reconnect is additionally handled by the caller
+ *    (see link_drain_frames). */
 static void handle_pending_reply(peer_ctx_t *ctx, const frame_header_t *hdr,
                                   const uint8_t *payload, size_t len) {
     link_ctx_t *lk = &ctx->link;
@@ -274,6 +315,15 @@ static void handle_pending_reply(peer_ctx_t *ctx, const frame_header_t *hdr,
     }
 }
 
+/* Handles control-channel frames that are NOT replies to one of our own
+ * pending requests, but unsolicited session events the Tracker relays for
+ * an upload/download transfer identified by hdr->transfer_id:
+ *  - SEND_REQ: another peer wants to download a file we share; routed to
+ *    upload.c to decide accept/reject and spin up an upload session.
+ *  - ABORT: the Tracker or downloader aborted our upload session.
+ *  - SOURCE_GONE: the peer we're downloading from disconnected.
+ *  - OK/ERR with a nonzero transfer_id: session-scoped completion/error,
+ *    routed to whichever of upload/download currently owns that tid. */
 static void dispatch_session_event(peer_ctx_t *ctx, const frame_header_t *hdr,
                                     const uint8_t *payload, size_t len) {
     uint32_t tid = hdr->transfer_id;
@@ -314,6 +364,12 @@ static void dispatch_session_event(peer_ctx_t *ctx, const frame_header_t *hdr,
     }
 }
 
+/* Top-level routing for one decoded control-channel frame once the link is
+ * past the JOINING handshake: PONG is just a liveness ack (nothing to do);
+ * frames recognizable as "replies to our own pending request" go to
+ * handle_pending_reply, everything else (session events pushed by the
+ * Tracker) goes to dispatch_session_event. Also updates last_recv_ms for
+ * the silence-timeout check in link_run_timers. */
 static void process_tracker_frame(peer_ctx_t *ctx, const frame_header_t *hdr,
                                    const uint8_t *payload, long now) {
     link_ctx_t *lk = &ctx->link;
@@ -389,6 +445,11 @@ int link_initial_connect(peer_ctx_t *ctx) {
     return 0;
 }
 
+/* Starts (or retries) a non-blocking reconnect attempt: resets stale I/O
+ * state, attempts connect(), and on immediate failure schedules the next
+ * attempt using exponential backoff (BACKOFF_TABLE, capped). On success the
+ * state becomes CONNECTING and the handshake continues once POLLOUT fires
+ * (link_on_writable). */
 void link_begin_connect(peer_ctx_t *ctx, long now) {
     link_ctx_t *lk = &ctx->link;
     reset_link_io(lk);
@@ -403,10 +464,17 @@ void link_begin_connect(peer_ctx_t *ctx, long now) {
     lk->state = LINK_CONNECTING;
 }
 
+/* Whether the main loop should poll the link fd for POLLOUT: true while a
+ * non-blocking connect() is still completing, or whenever there's queued
+ * outgoing data. */
 int link_want_pollout(const link_ctx_t *lk) {
     return lk->state == LINK_CONNECTING || bq_size(&lk->sendq) > 0;
 }
 
+/* Handles POLLOUT on the control link: while CONNECTING, checks SO_ERROR
+ * to see if connect() succeeded and if so immediately sends JOIN and moves
+ * to JOINING; otherwise flushes as much of the pending sendq as the socket
+ * currently accepts. */
 void link_on_writable(peer_ctx_t *ctx, long now) {
     link_ctx_t *lk = &ctx->link;
     if (lk->state == LINK_CONNECTING) {
@@ -489,6 +557,12 @@ static void link_drain_frames(peer_ctx_t *ctx, long now) {
     }
 }
 
+/* Handles POLLIN on the control link: reads in a bounded burst (READ_BURST
+ * iterations, like download.c's service_channel_readable) to avoid
+ * starving other fds on a very chatty connection, extracting and
+ * dispatching frames after every individual read() rather than only once
+ * at the end (see link_drain_frames's doc comment for why). Any read
+ * error/EOF triggers disconnect handling. */
 void link_on_readable(peer_ctx_t *ctx, long now) {
     link_ctx_t *lk = &ctx->link;
     for (int i = 0; i < READ_BURST; i++) {
@@ -509,10 +583,19 @@ void link_on_readable(peer_ctx_t *ctx, long now) {
     }
 }
 
+/* Called when poll() reports POLLERR/POLLHUP on the link fd. */
 void link_on_error(peer_ctx_t *ctx, long now) {
     link_handle_disconnect(ctx, now);
 }
 
+/* Tears down the control link in response to any failure or clean loss
+ * (socket error, EOF, CRC mismatch, PEER_SILENCE_TIMEOUT, failed JOIN):
+ * closes the fd, fails every outstanding pending command with
+ * NOT_CONNECTED, prints TRACKER_LOST if we were ever actually joined,
+ * fails any active download (it can't be completed without the Tracker)
+ * and aborts every active upload session (done here rather than relying on
+ * upload_run_timers to notice, since that would add a detection-latency
+ * window), and schedules the next reconnect attempt via backoff. */
 void link_handle_disconnect(peer_ctx_t *ctx, long now) {
     link_ctx_t *lk = &ctx->link;
     if (lk->fd >= 0) { close(lk->fd); lk->fd = -1; }
@@ -554,6 +637,14 @@ void link_flush_blocking(peer_ctx_t *ctx, int timeout_ms) {
     }
 }
 
+/* Periodic tick for the control link (called every PEER_TICK): while READY,
+ * sends a keepalive PING if neither direction has had activity for
+ * PING_INTERVAL, and disconnects if the Tracker has been silent for
+ * PEER_SILENCE_TIMEOUT (no PONG/other traffic -- the Tracker is presumed
+ * dead or unreachable); while DISCONNECTED, fires the next reconnect
+ * attempt once its scheduled backoff time has passed (name_taken_retry is
+ * just a flag cleared here, both branches currently do the same
+ * link_begin_connect call). */
 void link_run_timers(peer_ctx_t *ctx, long now) {
     link_ctx_t *lk = &ctx->link;
     if (lk->state == LINK_READY) {

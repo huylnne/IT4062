@@ -51,6 +51,8 @@ typedef struct {
     uint32_t next_transfer_id;
 } session_table_t;
 
+/* Zeroes the table, seeds next_transfer_id to 1 (0 is reserved as "no
+ * session"), and marks every data_a/data_b slot as unjoined (-1). */
 void session_table_init(session_table_t *st);
 
 /* Counts ACTIVE+OPENING sessions where conn_b == source_conn (SESSIONS_PER_SOURCE). */

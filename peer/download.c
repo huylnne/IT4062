@@ -22,12 +22,16 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 
+/* Creates dir if it doesn't already exist; used to ensure the download
+ * directory exists before creating the .part file. Ignores errors other
+ * than "already exists" -- the subsequent open() will fail loudly anyway. */
 static void mkdir_if_missing(const char *dir) {
     struct stat st;
     if (stat(dir, &st) == 0) return;
     mkdir(dir, 0755);
 }
 
+/* Resets download state at peer startup. */
 void download_init(peer_ctx_t *ctx) {
     memset(&ctx->download, 0, sizeof ctx->download);
     ctx->download_active = 0;
@@ -39,10 +43,18 @@ int download_can_start(peer_ctx_t *ctx) {
 
 int download_is_active(peer_ctx_t *ctx) { return ctx->download_active; }
 
+/* True iff there is an active download session and it matches tid; used by
+ * link.c to route an incoming control-channel frame (OK/ERR/SOURCE_GONE) to
+ * the download module rather than the upload module. */
 int download_owns_tid(peer_ctx_t *ctx, uint32_t tid) {
     return ctx->download_active && ctx->download.tid == tid;
 }
 
+/* Opens a non-blocking TCP connection to the Tracker's data port for one
+ * download channel/stream. Accepts either a dotted IPv4 address or a
+ * hostname (resolved via gethostbyname). Returns the socket fd (possibly
+ * still completing asynchronously, i.e. connect() returned EINPROGRESS) or
+ * -1 on failure. */
 static int connect_data(const char *host, int port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -62,6 +74,10 @@ static int connect_data(const char *host, int port) {
     return -1;
 }
 
+/* Builds a frame header for one data channel and appends header+payload to
+ * its outgoing byte queue (sendq); the actual socket write happens later in
+ * service_channel_writable. Computes the CRC32 over the payload here so
+ * every call site doesn't have to. */
 static void enqueue_ch_frame(download_channel_t *ch, uint8_t type, uint8_t flags,
                              uint8_t rwnd, uint32_t tid, uint32_t cid,
                              const uint8_t *payload, size_t len) {
@@ -115,8 +131,16 @@ static void flush_delayed_frames(download_session_t *s, long now) {
     }
 }
 
+/* Per-channel receive-window quota: total slot budget (RWND_SLOTS) is
+ * split evenly across the streams of this download. */
 static int quota_for(download_session_t *s) { return RWND_SLOTS / s->streams; }
 
+/* Shuts down an active download session: flushes any last control-channel
+ * frame, stops the writer thread, closes all data-channel sockets and the
+ * output file, frees per-session buffers, and clears download_active so a
+ * new "get" can start. If delete_part is set the partial .part file is
+ * removed (failure/cancel paths); on success the caller has already
+ * renamed/linked it to its final name before calling teardown. */
 static void teardown(peer_ctx_t *ctx, int delete_part) {
     download_session_t *s = &ctx->download;
     /* Best-effort: give a just-queued OK/ERR a head start over the data
@@ -137,6 +161,9 @@ static void teardown(peer_ctx_t *ctx, int delete_part) {
     ctx->download_active = 0;
 }
 
+/* Prints the final STATS line (chunk counts, NACK/REQ_RANGE/dup counters,
+ * min advertised RWND, peak slots in use) for diagnostics; emitted on every
+ * terminal outcome (success, failure, cancel). */
 static void print_stats(download_session_t *s) {
     int max_used = s->max_used_slots_seen;
     printf("STATS role=sink tid=%u chunks=%u nack=%ld req_range=%ld dup=%ld rwnd_min=%d max_used_slots=%d\n",
@@ -144,6 +171,8 @@ static void print_stats(download_session_t *s) {
            s->rwnd_min, max_used);
 }
 
+/* Common terminal-failure path: prints stats + a FAILED line with the given
+ * reason string, then tears the session down and deletes the partial file. */
 static void fail_download(peer_ctx_t *ctx, const char *reason) {
     download_session_t *s = &ctx->download;
     char namebuf[NAME_MAX_LEN + 1];
@@ -165,6 +194,15 @@ static void request_channel_lost(peer_ctx_t *ctx) {
     s->channel_lost_grace_until_ms = now_ms() + 200;
 }
 
+/* Called when the Tracker replies GET_OK to a pending "get" command: this
+ * is where the actual download session is created. Re-validates size/
+ * total_chunks/streams against protocol invariants (defense in depth -- the
+ * Tracker should already guarantee these), creates/truncates the .part
+ * file to the final size (so later chunk writes are pwrite-at-offset with
+ * no file-size races), allocates per-chunk state and the receive-window
+ * slot pool, opens one TCP data connection per stream (connect_data, may
+ * still be in progress), and starts the async writer thread (writer.c)
+ * that persists completed chunks to disk off the main poll loop. */
 void download_on_get_ok(peer_ctx_t *ctx, uint32_t tid, const char *owner, size_t owner_len,
                          const char *filename, size_t filename_len, uint64_t size,
                          uint32_t total_chunks, uint8_t streams, uint32_t token) {
@@ -226,16 +264,22 @@ void download_on_get_ok(peer_ctx_t *ctx, uint32_t tid, const char *owner, size_t
            tid, (int)filename_len, filename, (unsigned long long)size, total_chunks, streams);
 }
 
+/* Tracker reported the upload source peer disconnected mid-transfer; abort
+ * the download (only if it's the session this tid refers to). */
 void download_on_source_gone(peer_ctx_t *ctx, uint32_t tid) {
     if (!download_owns_tid(ctx, tid)) return;
     fail_download(ctx, "SOURCE_GONE");
 }
 
+/* Tracker (or source peer, relayed) sent a control-channel ERR for this
+ * download's transfer id; map the error code to its name and fail. */
 void download_on_err(peer_ctx_t *ctx, uint32_t tid, uint16_t code) {
     if (!download_owns_tid(ctx, tid)) return;
     fail_download(ctx, err_code_name(code));
 }
 
+/* User-initiated "cancel": notifies the Tracker/source via a CANCEL control
+ * frame, prints stats + CANCELLED, and tears the session down. */
 void download_cancel(peer_ctx_t *ctx) {
     if (!ctx->download_active) return;
     download_session_t *s = &ctx->download;
@@ -248,11 +292,23 @@ void download_cancel(peer_ctx_t *ctx) {
     teardown(ctx, 1);
 }
 
+/* Called by link.c when the control connection to the Tracker is lost;
+ * any in-progress download cannot be completed (no way to get GET_OK/OK/
+ * ERR acknowledged or new sessions authorized), so fail it. */
 void download_on_tracker_lost(peer_ctx_t *ctx) {
     if (!ctx->download_active) return;
     fail_download(ctx, "TRACKER_LOST");
 }
 
+/* Scans channel c's chunk_state for runs of still-DL_MISSING chunks between
+ * its previous next_expected cursor and the just-received chunk k, and
+ * fires a MSG_REQ_RANGE for each contiguous run so the source retransmits
+ * them proactively (SPEC 7.7) rather than waiting for a timeout. This is
+ * the peer-side loss-recovery mechanism: because chunks on one channel are
+ * interleaved with stride == streams, "missing" here means an earlier
+ * chunk on this same channel never arrived before a later one did. Marks
+ * requested chunks DL_REQUESTED so they aren't re-requested on the next
+ * call, and advances next_expected past k. */
 static void missing_detect(peer_ctx_t *ctx, download_session_t *s, int c, uint32_t k) {
     download_channel_t *ch = &s->ch[c];
     if (k < ch->next_expected) return;
@@ -283,6 +339,16 @@ static void missing_detect(peer_ctx_t *ctx, download_session_t *s, int c, uint32
     ch->next_expected = k + (uint32_t)s->streams;
 }
 
+/* All chunks received and all channels reported MSG_DONE: verifies file
+ * integrity by re-reading the completed .part file and comparing its
+ * SHA-256 against the hash the source sent in DONE (ch[0].done_hash; all
+ * channels' DONE hashes are checked equal to each other in
+ * handle_channel_frame before this runs). On mismatch or I/O error, reports
+ * ERR_HASH_MISMATCH back to the source and fails the download. On success,
+ * atomically publishes the file under a non-overwriting final name (hard
+ * link + unlink of the .part, retrying with a numeric suffix on collision,
+ * SPEC 7.6), acks MSG_OK to the source, and prints the DOWNLOADED summary
+ * line with the verified hash. */
 static void finalize_success(peer_ctx_t *ctx) {
     download_session_t *s = &ctx->download;
     if (fsync(s->fd_file) != 0) { /* best effort */ }
@@ -333,6 +399,10 @@ static void finalize_success(peer_ctx_t *ctx) {
     teardown(ctx, 0);
 }
 
+/* Checks whether the download is actually finished -- every chunk written
+ * and a MSG_DONE seen on every channel -- and if so finalizes it. Called
+ * after writer results are drained and after each DONE frame, since either
+ * event alone can be the "last piece". */
 static void check_completion(peer_ctx_t *ctx) {
     download_session_t *s = &ctx->download;
     if (s->received_count != s->total_chunks) return;
@@ -340,6 +410,12 @@ static void check_completion(peer_ctx_t *ctx) {
     finalize_success(ctx);
 }
 
+/* Once every channel has sent its MSG_DONE (meaning the source believes it
+ * has sent all chunks on that channel), do one final sweep of the whole
+ * chunk range per channel for any still-DL_MISSING chunks and REQ_RANGE
+ * them. This catches chunks lost such that missing_detect's "gap before a
+ * later arrival" logic never triggered (e.g. the very last chunks on a
+ * channel were dropped, so there was no later arrival to detect the gap). */
 static void on_all_done_scan_missing(peer_ctx_t *ctx, download_session_t *s) {
     for (int c = 0; c < s->streams; c++) {
         download_channel_t *ch = &s->ch[c];
@@ -368,6 +444,20 @@ static void on_all_done_scan_missing(peer_ctx_t *ctx, download_session_t *s) {
     }
 }
 
+/* Dispatches one decoded frame received on data channel c:
+ *  - MSG_OK: marks DATA_JOIN accepted (channel usable for chunk transfer).
+ *  - MSG_ERR: treated as the channel dying (see request_channel_lost).
+ *  - MSG_DONE: source finished sending on this channel; carries the whole
+ *    file's SHA-256 so all channels' copies can be cross-checked equal
+ *    before trusting it in finalize_success.
+ *  - MSG_CHUNK: validates chunk id belongs to this channel (stride ==
+ *    streams) and has the expected length and CRC32, enforces the receive
+ *    window (quota - used, i.e. flow control/RWND per SPEC 7.6), stores the
+ *    payload into a free slot and hands it to the writer thread
+ *    (writer_submit) rather than writing synchronously, ACKs with the
+ *    freshly updated RWND, and triggers missing_detect for gap recovery.
+ *    NACKs (bad length/CRC/no free slot) ask the source to resend; a
+ *    duplicate of an already-written/in-flight chunk is just re-ACKed. */
 static void handle_channel_frame(peer_ctx_t *ctx, int c, const frame_header_t *hdr, const uint8_t *payload) {
     download_session_t *s = &ctx->download;
     download_channel_t *ch = &s->ch[c];
@@ -442,6 +532,9 @@ static void handle_channel_frame(peer_ctx_t *ctx, int c, const frame_header_t *h
     missing_detect(ctx, s, c, k);
 }
 
+/* Pulls every complete frame currently buffered in channel c's recvbuf and
+ * dispatches it via handle_channel_frame; stops early if the download ends
+ * mid-loop (e.g. a HASH_MISMATCH failure triggered by a DONE frame). */
 static void drain_channel_frames(peer_ctx_t *ctx, int c) {
     download_session_t *s = &ctx->download;
     download_channel_t *ch = &s->ch[c];
@@ -479,6 +572,11 @@ static void service_channel_readable(peer_ctx_t *ctx, int c) {
     }
 }
 
+/* Handles POLLOUT on a data channel socket: either completes an in-progress
+ * non-blocking connect() (checking SO_ERROR; actual DATA_JOIN enqueue is
+ * done by the caller in download_on_fd_event once connect succeeds) or, for
+ * an already-connected channel, writes as much of its pending sendq as the
+ * socket will currently accept. */
 static void service_channel_writable(download_channel_t *ch) {
     if (ch->connecting) {
         int err = 0; socklen_t elen = sizeof err;
@@ -493,6 +591,10 @@ static void service_channel_writable(download_channel_t *ch) {
     if (n > 0) bq_consume(&ch->sendq, (size_t)n);
 }
 
+/* Registers every active data-channel fd (plus the writer thread's wake
+ * pipe, used to signal "chunk write completed") with the main poll loop via
+ * the add() callback. POLLOUT is requested only while connecting or while
+ * there's queued output, to avoid needless busy-wakeups. */
 void download_collect_pollfds(peer_ctx_t *ctx, int (*add)(void *user, int fd, short events), void *user) {
     if (!ctx->download_active) return;
     download_session_t *s = &ctx->download;
@@ -506,6 +608,15 @@ void download_collect_pollfds(peer_ctx_t *ctx, int (*add)(void *user, int fd, sh
     add(user, s->wake_pipe[0], POLLIN);
 }
 
+/* Main-loop fd event handler for the download module. Two kinds of fd:
+ *  - the writer thread's wake pipe: drained and used as the trigger to
+ *    collect its completion results (writer_drain_results), surface any
+ *    I/O error as a failure, and re-advertise RWND on channels whose window
+ *    had been fully closed (last_advertised == 0) and just freed up a slot
+ *    -- this is the window-update half of flow control, sent out-of-band of
+ *    any ACK since no new chunk necessarily arrived to piggyback on.
+ *  - a data-channel socket: completes connect() and enqueues DATA_JOIN on
+ *    success, or otherwise services writable/readable I/O. */
 void download_on_fd_event(peer_ctx_t *ctx, int fd, short revents, long now) {
     (void)now;
     if (!ctx->download_active) return;
@@ -553,6 +664,13 @@ void download_on_fd_event(peer_ctx_t *ctx, int fd, short revents, long now) {
     }
 }
 
+/* Periodic tick for the active download (called from the main loop every
+ * PEER_TICK): resolves a pending CHANNEL_LOST grace period (see
+ * request_channel_lost's doc comment) into an actual failure once it
+ * expires without the control link separately reporting TRACKER_LOST,
+ * releases any --fault-delay-held control frames whose hold time is up,
+ * and prints a throttled PROGRESS line (at most once per 500ms) with
+ * percent complete and a rolling average transfer rate. */
 void download_run_timers(peer_ctx_t *ctx, long now) {
     if (!ctx->download_active) return;
     download_session_t *s = &ctx->download;
@@ -573,6 +691,9 @@ void download_run_timers(peer_ctx_t *ctx, long now) {
     }
 }
 
+/* Currently unused hook (status reporting is done inline by cli.c's
+ * cmd_status); kept for symmetry with other modules' print_status entry
+ * points. */
 void download_print_status(peer_ctx_t *ctx) {
     (void)ctx;
 }
