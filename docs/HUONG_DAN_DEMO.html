@@ -1,0 +1,274 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Huong dan demo BTL IT4062</title>
+<style>
+  body { font-family: -apple-system, Segoe UI, Roboto, Arial, sans-serif; max-width: 860px; margin: 0 auto; padding: 24px 20px 80px; color: #1a1a1a; line-height: 1.55; background:#fff; }
+  h1 { font-size: 1.7em; border-bottom: 3px solid #2563eb; padding-bottom: 10px; }
+  h2 { font-size: 1.35em; margin-top: 2em; color: #1e3a8a; border-left: 5px solid #2563eb; padding-left: 10px; }
+  h3 { font-size: 1.1em; margin-top: 1.5em; color: #1e3a8a; }
+  h4 { font-size: 1em; color: #334155; }
+  code { background: #f1f5f9; padding: 2px 5px; border-radius: 4px; font-family: 'SF Mono', Consolas, monospace; font-size: 0.92em; color: #be123c; }
+  pre { background: #0f172a; color: #e2e8f0; padding: 14px 16px; border-radius: 8px; overflow-x: auto; font-size: 0.88em; }
+  pre code { background: none; color: inherit; padding: 0; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0 20px; font-size: 0.92em; }
+  th, td { border: 1px solid #cbd5e1; padding: 6px 10px; text-align: left; }
+  th { background: #e2e8f0; }
+  tr:nth-child(even) td { background: #f8fafc; }
+  ul, ol { padding-left: 1.4em; }
+  li { margin: 4px 0; }
+  strong { color: #0f172a; }
+  p { margin: 10px 0; }
+</style>
+</head>
+<body>
+<h2>Hướng dẫn sử dụng &amp; demo — BTL IT4062 (chia sẻ file qua Tracker)</h2>
+<p>Tài liệu này hướng dẫn build, chạy, và trình bày demo cho chương trình. Kiến trúc/giao thức chi tiết xem <code>SPEC v2</code> và <code>NOTES.md</code>; tiến độ/kết quả test xem <code>docs/BAO_CAO.md</code>.</p>
+<p>Đã build xong (<code>bin/tracker</code>, <code>bin/peer</code>) thì làm thẳng mục 0 bên dưới — đây là kịch bản demo chính, bám theo đúng từng yêu cầu đề bài ở mục 1.1 của <code>docs/BAO_CAO.md</code>. Mục 1 trở đi là build/CLI/kịch bản mở rộng, dùng để tra cứu khi cần.</p>
+<h3>0. Kịch bản demo bám sát yêu cầu đề bài (mục 1.1 BAO_CAO.md)</h3>
+<p>Bảng yêu cầu đề bài (mục 1.1) có 4 ý, cộng thêm phần "tình huống lỗi" mục 4.1 cũng nằm trong phạm vi đã cam kết "đã cài đặt và kiểm thử xong". Demo dưới đây đi lần lượt từng ý, mỗi ý có lệnh cụ thể + output kỳ vọng.</p>
+<p>Chuẩn bị: 3 terminal (Tracker, alice, bob), đều <code>cd</code> vào thư mục project. Dùng luôn file thật có sẵn trong <code>~/Downloads</code>, ví dụ <code>~/Downloads/b.pdf</code> (thay bằng đường dẫn file của m nếu khác — tên có dấu/khoảng trắng vẫn chạy được, không cần ngoặc kép). Xem trước kích thước thật để đối chiếu với output:</p>
+<pre><code>
+stat -c '%s' ~/Downloads/b.pdf
+</code></pre>
+<p><strong>Terminal 1 — Tracker:</strong></p>
+<pre><code>
+bin/tracker --port 9000
+</code></pre>
+<h4>0.1. Yêu cầu 1 — "Server giữ thông tin file các client chia sẻ"</h4>
+<p><strong>Terminal 2 — alice:</strong></p>
+<pre><code>
+bin/peer --tracker 127.0.0.1:9000 --user alice --dl dl_alice
+share /home/huy/Downloads/b.pdf
+shares
+</code></pre>
+<p>Kỳ vọng: <code>SHARED b.pdf &lt;size&gt;</code> (<code>&lt;size&gt;</code> = số byte thật của file, xem <code>stat</code> ở trên), rồi <code>shares</code> liệt kê lại đúng file đó (<code>SHARE_ENTRY b.pdf &lt;size&gt; /home/huy/Downloads/b.pdf</code>, <code>SHARES_END 1</code>) — chứng minh Tracker đã ghi nhận catalog.</p>
+<p>Thử gỡ chia sẻ rồi chia sẻ lại, để chứng minh Tracker cập nhật catalog theo thời gian thực:</p>
+<pre><code>
+unshare b.pdf
+share /home/huy/Downloads/b.pdf
+</code></pre>
+<p>Kỳ vọng <code>UNSHARED b.pdf</code> rồi <code>SHARED b.pdf &lt;size&gt;</code> lại.</p>
+<h4>0.2. Yêu cầu 2 — "Tìm file, trả về danh sách nguồn"</h4>
+<p><strong>Terminal 3 — bob:</strong></p>
+<pre><code>
+bin/peer --tracker 127.0.0.1:9000 --user bob --dl dl_bob
+list
+search b.pdf
+</code></pre>
+<p>Kỳ vọng cả 2 lệnh đều ra:</p>
+<pre><code>
+FILE alice &lt;size&gt; b.pdf
+LIST_END 1
+</code></pre>
+<p>(<code>list</code> liệt kê toàn bộ catalog; <code>search &lt;từ khoá&gt;</code> lọc theo tên, không phân biệt hoa/thường — có thể demo thêm <code>search KHONGTONTAI</code> để thấy <code>LIST_END 0</code>.)</p>
+<h4>0.3. Yêu cầu 3 — "Điều phối truyền file giữa hai client"</h4>
+<p>Vẫn ở terminal bob:</p>
+<pre><code>
+get alice b.pdf
+</code></pre>
+<p>Kỳ vọng: <code>GET_STARTED ...</code> → <code>PROGRESS ...</code> → <code>DOWNLOADED name=b.pdf as=b.pdf bytes=&lt;size&gt; sha256=...</code>. Bên terminal alice tự in <code>SEND_START ...</code> → <code>STATS role=source ...</code> → <code>SENT_OK ...</code>.</p>
+<p>Đây chính là phần "điều phối": Tracker không hề giữ file, chỉ làm cầu nối — chunk thật sự được relay qua Tracker giữa 2 tiến trình peer độc lập (alice và bob không hề gọi trực tiếp lẫn nhau).</p>
+<h4>0.4. Yêu cầu 4 — "Truyền file lớn đúng và đủ"</h4>
+<p>Kiểm tra ngay sau bước 0.3:</p>
+<pre><code>
+sha256sum /home/huy/Downloads/b.pdf dl_bob/b.pdf
+</code></pre>
+<p>→ 2 hash trùng nhau: file lớn vẫn truyền đúng và đủ dù đi qua relay.</p>
+<p>Để chứng minh phần "đúng và đủ" ngay cả khi mạng có lỗi (chunk mất/hỏng giữa chừng), làm lại với fault-injection — xem mục 3.3 để biết các cờ <code>--fault-drop</code>/<code>--fault-corrupt</code>, và mục 4 bước 4 bên dưới có kịch bản đầy đủ. Tóm tắt nhanh: khởi động lại alice kèm <code>--fault-drop=3,7 --fault-corrupt=15</code>, <code>share</code> lại, bob <code>get</code> lại — vẫn <code>DOWNLOADED</code> đúng sha256 nhờ NACK/REQ_RANGE tự gửi lại đúng chunk lỗi.</p>
+<h4>0.5. Tình huống lỗi mục 4.1 (nằm trong phạm vi đã cam kết)</h4>
+<p>Vài tình huống dễ demo trực tiếp:</p>
+<p><strong>a) Người tải bấm hủy (CANCEL):</strong> Giữa lúc bob đang tải (file càng lớn càng dễ bấm kịp), gõ:</p>
+<pre><code>
+cancel
+</code></pre>
+<p>Kỳ vọng: <code>CANCELLED name=b.pdf</code>, file <code>.part</code> dở dang bị xoá, danh sách chia sẻ của alice (catalog) không đổi.</p>
+<p><strong>b) Nguồn gỡ file giữa chừng (SOURCE_GONE):</strong> Bắt đầu <code>get</code> ở bob, rồi ngay lập tức qua terminal alice gõ:</p>
+<pre><code>
+unshare b.pdf
+</code></pre>
+<p>Bob kỳ vọng nhận <code>FAILED name=b.pdf reason=SOURCE_GONE</code>, và nếu gõ <code>list</code> lại sẽ thấy file đã biến mất khỏi catalog.</p>
+<p><strong>c) Nhiều người cùng tải một nguồn (giới hạn K=2 → BUSY):</strong> Mở thêm terminal thứ 4 và thứ 5 (carol, dave), cả 3 (bob, carol, dave) cùng <code>get alice b.pdf</code> gần như đồng thời khi alice chỉ phục vụ tối đa 2 phiên cùng lúc — người thứ 3 kỳ vọng nhận <code>BUSY owner=alice</code>. Tình huống này cần nhiều terminal nên chỉ làm nếu còn thời gian.</p>
+<h3>1. Build</h3>
+<pre><code>
+cd btl
+make clean &amp;&amp; make
+</code></pre>
+<p>Build thành công sẽ ra:</p>
+<ul>
+<li><code>bin/tracker</code>, <code>bin/peer</code> — chương trình chính</li>
+<li><code>tests/unit_test</code>, <code>tests/fake_peer</code>, <code>tests/fake_tracker</code> — phục vụ test</li>
+</ul>
+<p>Không có warning nào được phép (<code>-Wall -Wextra -Werror</code>); nếu build lỗi, gửi lại log để kiểm tra trước khi demo.</p>
+<p>Build kiểm tra lỗi bộ nhớ (không bắt buộc, chạy thêm nếu muốn chắc chắn hơn):</p>
+<pre><code>
+make asan &amp;&amp; make test-asan
+</code></pre>
+<h3>2. Chạy nhanh (sanity check trước khi demo)</h3>
+<pre><code>
+make test              # ~1 phút, mọi unit test + e2e test nhanh
+SLOW=1 make test        # thêm các test chờ timeout thật, vài phút
+</code></pre>
+<p>Nếu cả hai đều xanh hết thì chắc chắn chương trình chạy ổn, có thể demo trực tiếp.</p>
+<h3>3. Cách chạy thủ công</h3>
+<h4>3.1. Chạy Tracker</h4>
+<pre><code>
+bin/tracker --port 9000
+</code></pre>
+<p>In ra <code>TRACKER_READY port=9000</code> khi sẵn sàng. Dừng bằng Ctrl-C.</p>
+<h4>3.2. Chạy Peer</h4>
+<pre><code>
+bin/peer --tracker 127.0.0.1:9000 --user alice --dl dl_alice
+</code></pre>
+<p>Tham số dòng lệnh:</p>
+<table>
+<tr><th>Tham số</th><th>Ý nghĩa</th></tr>
+<tr><td><code>--tracker HOST:PORT</code></td><td>địa chỉ Tracker (bắt buộc)</td></tr>
+<tr><td><code>--user NAME</code></td><td>tên định danh, 3-32 ký tự chữ/số/<code>_</code> (bắt buộc)</td></tr>
+<tr><td><code>--dl DIR</code></td><td>thư mục tải file về (mặc định <code>download/</code>)</td></tr>
+<tr><td><code>--streams N</code></td><td>số kênh song song khi tải, N ∈ {0,1,2,4,8}, 0 = tự động theo kích thước file</td></tr>
+<tr><td><code>--exit-when-idle</code></td><td>tự thoát khi hết lệnh (stdin EOF) và hết phiên tải/gửi, dùng cho script test</td></tr>
+</table>
+<p>Peer in <code>READY user=&lt;tên&gt;</code> rồi đọc lệnh từ stdin, mỗi dòng một lệnh:</p>
+<table>
+<tr><th>Lệnh</th><th>Ý nghĩa</th><th>Ví dụ output</th></tr>
+<tr><td><code>share &lt;đường dẫn&gt;</code></td><td>công bố 1 file lên Tracker (tên hiển thị = phần sau <code>/</code> cuối cùng)</td><td><code>SHARED report.pdf 2048576</code></td></tr>
+<tr><td><code>unshare &lt;tên&gt;</code></td><td>ngừng chia sẻ</td><td><code>UNSHARED report.pdf</code></td></tr>
+<tr><td><code>shares</code></td><td>liệt kê file đang chia sẻ của chính mình</td><td></td></tr>
+<tr><td><code>list</code></td><td>liệt kê toàn bộ catalog trên Tracker</td><td><code>FILE alice 2048576 report.pdf</code> ... <code>LIST_END &lt;n&gt;</code></td></tr>
+<tr><td><code>search &lt;từ khoá&gt;</code></td><td>tìm theo một phần tên, không phân biệt hoa/thường</td><td></td></tr>
+<tr><td><code>get &lt;chủ file&gt; &lt;tên file&gt;</code></td><td>tải file về (tên có thể chứa khoảng trắng)</td><td><code>GET_STARTED tid=... chunks=...</code>, <code>PROGRESS pct=...</code>, <code>DOWNLOADED ... sha256=...</code></td></tr>
+<tr><td><code>cancel</code></td><td>huỷ lượt tải đang chạy</td><td><code>CANCELLED</code></td></tr>
+<tr><td><code>status</code></td><td>xem trạng thái: kết nối Tracker, phiên tải đang chạy, số phiên đang gửi</td><td></td></tr>
+<tr><td><code>quit</code></td><td>thoát chương trình</td><td></td></tr>
+</table>
+<h4>3.3. Tuỳ chọn mô phỏng lỗi mạng (chỉ dùng để test/demo khả năng chịu lỗi)</h4>
+<p>Đặt khi khởi động peer <strong>đóng vai trò nguồn</strong> (người chia sẻ file):</p>
+<table>
+<tr><th>Tuỳ chọn</th><th>Ý nghĩa</th></tr>
+<tr><td><code>--fault-drop=3,7</code></td><td>chủ động không gửi chunk số 3 và 7 (buộc bên nhận phải REQ_RANGE)</td></tr>
+<tr><td><code>--fault-corrupt=5</code></td><td>cố ý làm hỏng CRC chunk số 5</td></tr>
+<tr><td><code>--fault-close-channel=C</code></td><td>đóng đột ngột kênh dữ liệu số C giữa chừng</td></tr>
+</table>
+<p>Đặt khi khởi động peer <strong>đóng vai trò tải về</strong>:</p>
+<table>
+<tr><th>Tuỳ chọn</th><th>Ý nghĩa</th></tr>
+<tr><td><code>--fault-delay=MS</code></td><td>trễ MS mili-giây trước khi xử lý mỗi chunk nhận được</td></tr>
+<tr><td><code>--fault-disk-delay=MS</code></td><td>trễ MS mili-giây trước khi ghi đĩa (mô phỏng đĩa chậm, test RWND)</td></tr>
+</table>
+<p>Biến môi trường <code>PEER_FIXED_WINDOW=W</code> (đặt trước khi chạy <code>bin/peer</code>) ép phía nguồn dùng cửa sổ cố định W thay vì dùng RWND thật — dùng để so sánh hiệu năng RWND vs cửa sổ cố định.</p>
+<h3>4. Kịch bản demo đầy đủ (3 terminal)</h3>
+<p>Chuẩn bị trước:</p>
+<ul>
+<li>3 terminal, tất cả <code>cd</code> vào thư mục project đã build (<code>cd btl</code> hoặc</li>
+</ul>
+<p>thư mục repo tương ứng).</p>
+<ul>
+<li>1 file để chia sẻ — dùng luôn file thật trong <code>~/Downloads</code>, ví dụ</li>
+</ul>
+<p><code>/home/huy/Downloads/b.pdf</code> (tên có dấu/khoảng trắng vẫn chạy được, không cần ngoặc kép; có thể thay bằng file khác, miễn đủ lớn để thấy rõ <code>PROGRESS</code> chạy qua nhiều dòng). Xem trước kích thước thật:</p>
+<pre><code>
+  stat -c '%s' /home/huy/Downloads/b.pdf
+</code></pre>
+<p>Click đúng cửa sổ terminal trước khi gõ, và luôn đợi chương trình in xong phản hồi của lệnh trước rồi mới gõ lệnh tiếp theo.</p>
+<h4>Bước 1 — Khởi động Tracker</h4>
+<p><strong>Terminal 1:</strong></p>
+<pre><code>
+bin/tracker --port 9000
+</code></pre>
+<p>Kỳ vọng: <code>TRACKER_READY port=9000</code>. Để terminal này chạy xuyên suốt, không gõ gì thêm vào đây.</p>
+<h4>Bước 2 — alice chia sẻ file (demo cơ bản)</h4>
+<p><strong>Terminal 2:</strong></p>
+<pre><code>
+bin/peer --tracker 127.0.0.1:9000 --user alice --dl dl_alice
+</code></pre>
+<p>Đợi <code>READY user=alice</code>, rồi gõ:</p>
+<pre><code>
+share /home/huy/Downloads/b.pdf
+</code></pre>
+<p>Kỳ vọng: <code>SHARED b.pdf &lt;size&gt;</code> (<code>&lt;size&gt;</code> = số byte thật, xem <code>stat</code> ở trên).</p>
+<h4>Bước 3 — bob tải về, dùng 4 kênh song song (demo multi-stream)</h4>
+<p><strong>Terminal 3:</strong></p>
+<pre><code>
+bin/peer --tracker 127.0.0.1:9000 --user bob --dl dl_bob --streams 4
+</code></pre>
+<p>Đợi <code>READY user=bob</code>, rồi gõ lần lượt:</p>
+<pre><code>
+list
+get alice b.pdf
+status
+</code></pre>
+<p>Kỳ vọng thấy lần lượt (<code>&lt;size&gt;</code>/<code>&lt;chunks&gt;</code> theo đúng file thật):</p>
+<pre><code>
+FILE alice &lt;size&gt; b.pdf
+LIST_END 1
+GET_STARTED tid=1 name=b.pdf size=&lt;size&gt; chunks=&lt;chunks&gt; streams=4
+PROGRESS name=b.pdf pct=.. chunks=../&lt;chunks&gt; rate_mbs=..
+...
+DOWNLOADED name=b.pdf as=b.pdf bytes=&lt;size&gt; sha256=&lt;64 hex&gt;
+</code></pre>
+<p>Bên terminal 2 (alice) sẽ thấy thêm:</p>
+<pre><code>
+SEND_START tid=1 name=b.pdf requester=bob streams=4
+STATS role=source ...
+SENT_OK tid=1 name=b.pdf
+</code></pre>
+<p>Kiểm tra file tải về đúng (chạy ở terminal bất kỳ đang rảnh, hoặc mở thêm 1 terminal phụ):</p>
+<pre><code>
+sha256sum /home/huy/Downloads/b.pdf dl_bob/b.pdf
+</code></pre>
+<p>→ 2 hash phải trùng nhau. Đây là phần kết quả quan trọng nhất, nên nói rõ với người xem demo.</p>
+<h4>Bước 4 — demo tự phục hồi khi mất/hỏng gói tin (fault injection)</h4>
+<p>Ở terminal 2, gõ <code>quit</code> để thoát alice, rồi chạy lại kèm fault:</p>
+<pre><code>
+bin/peer --tracker 127.0.0.1:9000 --user alice --dl dl_alice --fault-drop=3,7 --fault-corrupt=15
+</code></pre>
+<p>Đợi <code>READY</code>, gõ lại:</p>
+<pre><code>
+share /home/huy/Downloads/b.pdf
+</code></pre>
+<p>Ở terminal 3 (bob), <code>quit</code> rồi chạy lại, tải lại file:</p>
+<pre><code>
+bin/peer --tracker 127.0.0.1:9000 --user bob --dl dl_bob
+list
+get alice b.pdf
+</code></pre>
+<p>Vẫn kỳ vọng <code>DOWNLOADED ... sha256=&lt;64 hex&gt;</code> giống hệt hash gốc, dù chunk 3, 7 bị rớt và chunk 15 bị hỏng cố ý — vì bob tự động gửi <code>NACK</code>/<code>REQ_RANGE</code> xin gửi lại, không cần can thiệp tay. Có thể chỉ ra cho người xem thấy <code>nack=</code> / <code>req_range=</code> &gt; 0 trong dòng <code>STATS</code> cuối (khác với lần chạy ở Bước 3, lúc đó <code>nack=0 req_range=0</code>).</p>
+<h4>Bước 5 — demo mất kết nối Tracker &amp; tự nối lại</h4>
+<p>Trong lúc bob đang ở giữa một lượt <code>get</code> (file càng lớn càng dễ demo, vì có thời gian thao tác trước khi tải xong):</p>
+<ol>
+<li>Qua terminal 1 (Tracker), bấm <code>Ctrl-C</code> để tắt.</li>
+<li>Quan sát terminal 2 và 3 tự in <code>TRACKER_LOST</code>.</li>
+<li>Chạy lại Tracker ở terminal 1: <code>bin/tracker --port 9000</code>.</li>
+<li>Quan sát terminal 2, 3 tự in <code>RECONNECTED</code> sau vài giây (có backoff,</li>
+</ol>
+<p>không cần khởi động lại peer hay gõ lại lệnh).</p>
+<h4>Bước 6 — chạy test suite tự động trên màn hình</h4>
+<p>Mở thêm 1 terminal (hoặc dùng lại 1 cái đã <code>quit</code>):</p>
+<pre><code>
+make test
+</code></pre>
+<p>Cho người xem thấy 113 unit test + mọi kịch bản e2e (join, catalog, transfer, flow control RWND, multi-channel, fault injection, reconnect) đều pass — chứng minh có bộ kiểm thử tự động, không chỉ test bằng tay.</p>
+<h3>5. Nếu thời gian demo ngắn, ưu tiên theo thứ tự</h3>
+<ol>
+<li>Bước 1-3 (demo cơ bản + đa kênh) — bắt buộc.</li>
+<li>Bước 6 (<code>make test</code>) — nhanh, ấn tượng, chứng minh có test tự động.</li>
+<li>Bước 4 (fault injection) — nếu còn thời gian.</li>
+<li>Bước 5 (mất kết nối &amp; tự nối lại) — nếu còn thời gian.</li>
+</ol>
+<h3>6. Giới hạn cần nói rõ khi demo/báo cáo</h3>
+<ul>
+<li><code>tests/netem.sh</code> (mô phỏng mạng lossy/latency cao bằng <code>tc netem</code>) đã</li>
+</ul>
+<p>viết đúng theo đặc tả nhưng <strong>chưa chạy được</strong> trong môi trường phát triển vì thiếu quyền <code>sudo</code> không tương tác. Nếu máy demo có sudo thật:</p>
+<pre><code>
+  sudo tests/netem.sh
+</code></pre>
+<ul>
+<li>Một số kịch bản <code>fake_peer</code>/<code>fake_tracker</code> ở mức giao thức thô (SPEC</li>
+</ul>
+<p>10.2) chưa có script test riêng; hành vi tương ứng được bao phủ gián tiếp qua test e2e với peer thật (xem <code>NOTES.md</code>).</p>
+</body>
+</html>

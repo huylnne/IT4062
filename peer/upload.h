@@ -4,6 +4,7 @@
 #ifndef PEER_UPLOAD_H
 #define PEER_UPLOAD_H
 #include "peer_ctx.h"
+#include <poll.h>
 
 void upload_init(peer_ctx_t *ctx);
 
@@ -22,7 +23,7 @@ int upload_owns_tid(peer_ctx_t *ctx, uint32_t tid);
 /* Main-loop integration: populate pollfd wants, handle IO, run periodic
  * (retransmit timeout) checks, handle a data conn closing unexpectedly. */
 int upload_count_active(peer_ctx_t *ctx);
-void upload_collect_pollfds(peer_ctx_t *ctx, int (*add)(void *user, int fd, short events), void *user);
+void upload_collect_pollfds(peer_ctx_t *ctx, struct pollfd *pfds, int *n, int cap);
 void upload_on_fd_event(peer_ctx_t *ctx, int fd, short revents, long now);
 void upload_run_timers(peer_ctx_t *ctx, long now);
 void upload_on_connect_progress(peer_ctx_t *ctx, long now);

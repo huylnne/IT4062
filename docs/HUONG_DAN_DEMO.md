@@ -4,6 +4,125 @@ Tài liệu này hướng dẫn build, chạy, và trình bày demo cho chương
 Kiến trúc/giao thức chi tiết xem `SPEC v2` và `NOTES.md`; tiến độ/kết quả
 test xem `docs/BAO_CAO.md`.
 
+Đã build xong (`bin/tracker`, `bin/peer`) thì làm thẳng mục 0 bên dưới —
+đây là kịch bản demo chính, bám theo đúng từng yêu cầu đề bài ở mục 1.1
+của `docs/BAO_CAO.md`. Mục 1 trở đi là build/CLI/kịch bản mở rộng, dùng
+để tra cứu khi cần.
+
+## 0. Kịch bản demo bám sát yêu cầu đề bài (mục 1.1 BAO_CAO.md)
+
+Bảng yêu cầu đề bài (mục 1.1) có 4 ý, cộng thêm phần "tình huống lỗi"
+mục 4.1 cũng nằm trong phạm vi đã cam kết "đã cài đặt và kiểm thử
+xong". Demo dưới đây đi lần lượt từng ý, mỗi ý có lệnh cụ thể + output
+kỳ vọng.
+
+Chuẩn bị: 3 terminal (Tracker, alice, bob), đều `cd` vào thư mục
+project. Dùng luôn file thật có sẵn trong `~/Downloads`, ví dụ
+`~/Downloads/b.pdf` (thay bằng đường dẫn file của m nếu khác — tên có
+dấu/khoảng trắng vẫn chạy được, không cần ngoặc kép). Xem trước kích
+thước thật để đối chiếu với output:
+```sh
+stat -c '%s' ~/Downloads/b.pdf
+```
+
+**Terminal 1 — Tracker:**
+```sh
+bin/tracker --port 9000
+```
+
+### 0.1. Yêu cầu 1 — "Server giữ thông tin file các client chia sẻ"
+
+**Terminal 2 — alice:**
+```sh
+bin/peer --tracker 127.0.0.1:9000 --user alice --dl dl_alice
+share /home/huy/Downloads/b.pdf
+shares
+```
+Kỳ vọng: `SHARED b.pdf <size>` (`<size>` = số byte thật của file, xem
+`stat` ở trên), rồi `shares` liệt kê lại đúng file đó
+(`SHARE_ENTRY b.pdf <size> /home/huy/Downloads/b.pdf`, `SHARES_END 1`)
+— chứng minh Tracker đã ghi nhận catalog.
+
+Thử gỡ chia sẻ rồi chia sẻ lại, để chứng minh Tracker cập nhật catalog
+theo thời gian thực:
+```sh
+unshare b.pdf
+share /home/huy/Downloads/b.pdf
+```
+Kỳ vọng `UNSHARED b.pdf` rồi `SHARED b.pdf <size>` lại.
+
+### 0.2. Yêu cầu 2 — "Tìm file, trả về danh sách nguồn"
+
+**Terminal 3 — bob:**
+```sh
+bin/peer --tracker 127.0.0.1:9000 --user bob --dl dl_bob
+list
+search b.pdf
+```
+Kỳ vọng cả 2 lệnh đều ra:
+```
+FILE alice <size> b.pdf
+LIST_END 1
+```
+(`list` liệt kê toàn bộ catalog; `search <từ khoá>` lọc theo tên,
+không phân biệt hoa/thường — có thể demo thêm `search KHONGTONTAI` để
+thấy `LIST_END 0`.)
+
+### 0.3. Yêu cầu 3 — "Điều phối truyền file giữa hai client"
+
+Vẫn ở terminal bob:
+```sh
+get alice b.pdf
+```
+Kỳ vọng: `GET_STARTED ...` → `PROGRESS ...` → `DOWNLOADED name=b.pdf
+as=b.pdf bytes=<size> sha256=...`. Bên terminal alice tự in
+`SEND_START ...` → `STATS role=source ...` → `SENT_OK ...`.
+
+Đây chính là phần "điều phối": Tracker không hề giữ file, chỉ làm cầu
+nối — chunk thật sự được relay qua Tracker giữa 2 tiến trình peer độc
+lập (alice và bob không hề gọi trực tiếp lẫn nhau).
+
+### 0.4. Yêu cầu 4 — "Truyền file lớn đúng và đủ"
+
+Kiểm tra ngay sau bước 0.3:
+```sh
+sha256sum /home/huy/Downloads/b.pdf dl_bob/b.pdf
+```
+→ 2 hash trùng nhau: file lớn vẫn truyền đúng và đủ dù đi qua relay.
+
+Để chứng minh phần "đúng và đủ" ngay cả khi mạng có lỗi (chunk mất/hỏng
+giữa chừng), làm lại với fault-injection — xem mục 3.3 để biết các cờ
+`--fault-drop`/`--fault-corrupt`, và mục 4 bước 4 bên dưới có kịch bản
+đầy đủ. Tóm tắt nhanh: khởi động lại alice kèm
+`--fault-drop=3,7 --fault-corrupt=15`, `share` lại, bob `get` lại — vẫn
+`DOWNLOADED` đúng sha256 nhờ NACK/REQ_RANGE tự gửi lại đúng chunk lỗi.
+
+### 0.5. Tình huống lỗi mục 4.1 (nằm trong phạm vi đã cam kết)
+
+Vài tình huống dễ demo trực tiếp:
+
+**a) Người tải bấm hủy (CANCEL):**
+Giữa lúc bob đang tải (file càng lớn càng dễ bấm kịp), gõ:
+```
+cancel
+```
+Kỳ vọng: `CANCELLED name=b.pdf`, file `.part` dở dang bị xoá, danh
+sách chia sẻ của alice (catalog) không đổi.
+
+**b) Nguồn gỡ file giữa chừng (SOURCE_GONE):**
+Bắt đầu `get` ở bob, rồi ngay lập tức qua terminal alice gõ:
+```
+unshare b.pdf
+```
+Bob kỳ vọng nhận `FAILED name=b.pdf reason=SOURCE_GONE`, và nếu gõ
+`list` lại sẽ thấy file đã biến mất khỏi catalog.
+
+**c) Nhiều người cùng tải một nguồn (giới hạn K=2 → BUSY):**
+Mở thêm terminal thứ 4 và thứ 5 (carol, dave), cả 3 (bob, carol, dave)
+cùng `get alice b.pdf` gần như đồng thời khi alice chỉ phục vụ tối
+đa 2 phiên cùng lúc — người thứ 3 kỳ vọng nhận `BUSY owner=alice`.
+Tình huống này cần nhiều terminal nên chỉ làm nếu còn thời gian.
+
 ## 1. Build
 
 ```sh
@@ -101,14 +220,13 @@ sánh hiệu năng RWND vs cửa sổ cố định.
 Chuẩn bị trước:
 - 3 terminal, tất cả `cd` vào thư mục project đã build (`cd btl` hoặc
   thư mục repo tương ứng).
-- 1 file để chia sẻ. Có thể dùng file thật của m, hoặc tạo file giả
-  ~20-50MB để test nhanh:
+- 1 file để chia sẻ — dùng luôn file thật trong `~/Downloads`, ví dụ
+  `/home/huy/Downloads/b.pdf` (tên có dấu/khoảng trắng vẫn chạy được,
+  không cần ngoặc kép; có thể thay bằng file khác, miễn đủ lớn để thấy
+  rõ `PROGRESS` chạy qua nhiều dòng). Xem trước kích thước thật:
   ```sh
-  head -c 30000000 /dev/urandom > /tmp/demo_file.bin
+  stat -c '%s' /home/huy/Downloads/b.pdf
   ```
-  Dưới đây dùng `/tmp/demo_file.bin` làm ví dụ — thay bằng đường dẫn
-  thật nếu dùng file của m (tên có dấu/khoảng trắng vẫn chạy được,
-  không cần ngoặc kép).
 
 Click đúng cửa sổ terminal trước khi gõ, và luôn đợi chương trình in
 xong phản hồi của lệnh trước rồi mới gõ lệnh tiếp theo.
@@ -130,9 +248,10 @@ bin/peer --tracker 127.0.0.1:9000 --user alice --dl dl_alice
 ```
 Đợi `READY user=alice`, rồi gõ:
 ```
-share /tmp/demo_file.bin
+share /home/huy/Downloads/b.pdf
 ```
-Kỳ vọng: `SHARED demo_file.bin 30000000`
+Kỳ vọng: `SHARED b.pdf <size>` (`<size>` = số byte thật, xem `stat` ở
+trên).
 
 ### Bước 3 — bob tải về, dùng 4 kênh song song (demo multi-stream)
 
@@ -143,31 +262,31 @@ bin/peer --tracker 127.0.0.1:9000 --user bob --dl dl_bob --streams 4
 Đợi `READY user=bob`, rồi gõ lần lượt:
 ```
 list
-get alice demo_file.bin
+get alice b.pdf
 status
 ```
 
-Kỳ vọng thấy lần lượt:
+Kỳ vọng thấy lần lượt (`<size>`/`<chunks>` theo đúng file thật):
 ```
-FILE alice 30000000 demo_file.bin
+FILE alice <size> b.pdf
 LIST_END 1
-GET_STARTED tid=1 name=demo_file.bin size=30000000 chunks=1831 streams=4
-PROGRESS name=demo_file.bin pct=.. chunks=../1831 rate_mbs=..
+GET_STARTED tid=1 name=b.pdf size=<size> chunks=<chunks> streams=4
+PROGRESS name=b.pdf pct=.. chunks=../<chunks> rate_mbs=..
 ...
-DOWNLOADED name=demo_file.bin as=demo_file.bin bytes=30000000 sha256=<64 hex>
+DOWNLOADED name=b.pdf as=b.pdf bytes=<size> sha256=<64 hex>
 ```
 
 Bên terminal 2 (alice) sẽ thấy thêm:
 ```
-SEND_START tid=1 name=demo_file.bin requester=bob streams=4
+SEND_START tid=1 name=b.pdf requester=bob streams=4
 STATS role=source ...
-SENT_OK tid=1 name=demo_file.bin
+SENT_OK tid=1 name=b.pdf
 ```
 
 Kiểm tra file tải về đúng (chạy ở terminal bất kỳ đang rảnh, hoặc mở
 thêm 1 terminal phụ):
 ```sh
-sha256sum /tmp/demo_file.bin dl_bob/demo_file.bin
+sha256sum /home/huy/Downloads/b.pdf dl_bob/b.pdf
 ```
 → 2 hash phải trùng nhau. Đây là phần kết quả quan trọng nhất, nên
 nói rõ với người xem demo.
@@ -180,14 +299,14 @@ bin/peer --tracker 127.0.0.1:9000 --user alice --dl dl_alice --fault-drop=3,7 --
 ```
 Đợi `READY`, gõ lại:
 ```
-share /tmp/demo_file.bin
+share /home/huy/Downloads/b.pdf
 ```
 
 Ở terminal 3 (bob), `quit` rồi chạy lại, tải lại file:
 ```sh
 bin/peer --tracker 127.0.0.1:9000 --user bob --dl dl_bob
 list
-get alice demo_file.bin
+get alice b.pdf
 ```
 Vẫn kỳ vọng `DOWNLOADED ... sha256=<64 hex>` giống hệt hash gốc, dù
 chunk 3, 7 bị rớt và chunk 15 bị hỏng cố ý — vì bob tự động gửi

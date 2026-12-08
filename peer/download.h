@@ -5,6 +5,7 @@
 #ifndef PEER_DOWNLOAD_H
 #define PEER_DOWNLOAD_H
 #include "peer_ctx.h"
+#include <poll.h>
 
 void download_init(peer_ctx_t *ctx);
 
@@ -30,7 +31,7 @@ int download_is_active(peer_ctx_t *ctx);
 void download_cancel(peer_ctx_t *ctx); /* user 'cancel' command */
 /* Registers active data-channel fds (and the writer thread's wake pipe)
  * with the caller's poll set via add(). */
-void download_collect_pollfds(peer_ctx_t *ctx, int (*add)(void *user, int fd, short events), void *user);
+void download_collect_pollfds(peer_ctx_t *ctx, struct pollfd *pfds, int *n, int cap);
 /* Dispatches a poll()-reported event (readable/writable) on fd to the
  * download module; no-op if fd doesn't belong to the active session. */
 void download_on_fd_event(peer_ctx_t *ctx, int fd, short revents, long now);

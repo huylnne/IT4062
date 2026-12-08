@@ -591,21 +591,29 @@ static void service_channel_writable(download_channel_t *ch) {
     if (n > 0) bq_consume(&ch->sendq, (size_t)n);
 }
 
-/* Registers every active data-channel fd (plus the writer thread's wake
- * pipe, used to signal "chunk write completed") with the main poll loop via
- * the add() callback. POLLOUT is requested only while connecting or while
- * there's queued output, to avoid needless busy-wakeups. */
-void download_collect_pollfds(peer_ctx_t *ctx, int (*add)(void *user, int fd, short events), void *user) {
+/* Appends every active data-channel fd (plus the writer thread's wake
+ * pipe, used to signal "chunk write completed") to the main poll loop's
+ * pfds array. POLLOUT is requested only while connecting or while there's
+ * queued output, to avoid needless busy-wakeups. Stops appending once cap
+ * is reached rather than overflowing pfds. */
+void download_collect_pollfds(peer_ctx_t *ctx, struct pollfd *pfds, int *n, int cap) {
     if (!ctx->download_active) return;
     download_session_t *s = &ctx->download;
     for (int c = 0; c < s->streams; c++) {
         download_channel_t *ch = &s->ch[c];
         if (ch->fd < 0) continue;
+        if (*n >= cap) return;
         short events = POLLIN;
         if (ch->connecting || bq_size(&ch->sendq) > 0) events |= POLLOUT;
-        add(user, ch->fd, events);
+        pfds[*n].fd = ch->fd;
+        pfds[*n].events = events;
+        (*n)++;
     }
-    add(user, s->wake_pipe[0], POLLIN);
+    if (*n < cap) {
+        pfds[*n].fd = s->wake_pipe[0];
+        pfds[*n].events = POLLIN;
+        (*n)++;
+    }
 }
 
 /* Main-loop fd event handler for the download module. Two kinds of fd:

@@ -22,26 +22,6 @@
 static volatile sig_atomic_t g_stop = 0;
 static void on_signal(int sig) { (void)sig; g_stop = 1; }
 
-/* Adapter passed to upload_collect_pollfds/download_collect_pollfds so those
- * modules can append their data-channel fds to main's single pollfd array
- * without knowing its layout or remaining capacity. */
-typedef struct {
-    struct pollfd *pfds;
-    int *n;
-    int cap;
-} collector_t;
-
-/* Callback matching the (fd, events)-adding signature expected by upload/
- * download collectors above; returns -1 instead of overflowing `pfds`. */
-static int collector_add(void *user, int fd, short events) {
-    collector_t *c = (collector_t *)user;
-    if (*c->n >= c->cap) return -1;
-    c->pfds[*c->n].fd = fd;
-    c->pfds[*c->n].events = events;
-    (*c->n)++;
-    return 0;
-}
-
 /* Accumulates partial CLI command lines across read() calls on stdin (which
  * may deliver less than a full line at a time). */
 static char g_linebuf[1 << 20];
@@ -135,7 +115,7 @@ int main(int argc, char **argv) {
     while (!g_stop) {
         struct pollfd pfds[8 + 2 * MAX_STREAMS * (SESSIONS_PER_SOURCE + 1) + 4];
         int n = 0;
-        collector_t col = { pfds, &n, (int)(sizeof pfds / sizeof pfds[0]) };
+        int cap = (int)(sizeof pfds / sizeof pfds[0]);
 
         /* stdin is omitted once at EOF so poll() doesn't keep firing on it. */
         int stdin_slot = -1;
@@ -150,8 +130,8 @@ int main(int argc, char **argv) {
             link_slot = n; n++;
         }
 
-        upload_collect_pollfds(&ctx, collector_add, &col);
-        download_collect_pollfds(&ctx, collector_add, &col);
+        upload_collect_pollfds(&ctx, pfds, &n, cap);
+        download_collect_pollfds(&ctx, pfds, &n, cap);
 
         int timeout = PEER_TICK;
         int pr = poll(pfds, (nfds_t)n, timeout);

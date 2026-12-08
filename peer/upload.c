@@ -418,19 +418,23 @@ static void service_channel_writable(upload_channel_t *ch) {
     if (n > 0) bq_consume(&ch->sendq, (size_t)n);
 }
 
-/* Registers every active upload channel's fd with the main poll() loop,
- * always watching for readability and additionally for writability while
- * connecting or with unsent bytes queued. */
-void upload_collect_pollfds(peer_ctx_t *ctx, int (*add)(void *user, int fd, short events), void *user) {
+/* Appends every active upload channel's fd to the main poll() loop's pfds
+ * array, always watching for readability and additionally for writability
+ * while connecting or with unsent bytes queued. Stops appending once cap
+ * is reached rather than overflowing pfds. */
+void upload_collect_pollfds(peer_ctx_t *ctx, struct pollfd *pfds, int *n, int cap) {
     for (int i = 0; i < SESSIONS_PER_SOURCE; i++) {
         upload_session_t *s = &ctx->uploads[i];
         if (!s->in_use) continue;
         for (int c = 0; c < s->streams; c++) {
             upload_channel_t *ch = &s->ch[c];
             if (ch->fd < 0) continue;
+            if (*n >= cap) return;
             short events = POLLIN;
             if (ch->connecting || bq_size(&ch->sendq) > 0) events |= POLLOUT;
-            add(user, ch->fd, events);
+            pfds[*n].fd = ch->fd;
+            pfds[*n].events = events;
+            (*n)++;
         }
     }
 }
