@@ -1,7 +1,10 @@
-/* peer/cli.c — xem cli.h. Đọc 1 dòng lệnh từ stdin theo SPEC 8.2, rồi:
- *  - lệnh thuần cục bộ (shares, status, help, quit) thì tự xử lý luôn ở đây;
- *  - lệnh cần nói chuyện với Tracker (share/unshare/list/search/get) thì
- *    chuyển cho link.c (gửi frame đi) và/hoặc download.c (quản lý phiên tải).
+/* peer/cli.c — see cli.h. Reads one command line from stdin per SPEC 8.2,
+ * then:
+ *  - purely local commands (shares, status, help, quit) are handled right
+ *    here;
+ *  - commands that need to talk to the Tracker (share/unshare/list/search/
+ *    get) are handed off to link.c (sends the frame) and/or download.c
+ *    (manages the transfer session).
  */
 #include "cli.h"
 #include "link.h"
@@ -15,14 +18,14 @@
 #include <poll.h>
 #include <sys/stat.h>
 
-/* Đẩy *p qua hết khoảng trắng/tab phía trước, để bỏ qua dấu cách thừa
- * trước khi đọc từng từ của dòng lệnh. */
+/* Advances *p past any leading spaces/tabs, to skip extra whitespace before
+ * reading the next word of the command line. */
 static void skip_ws(const char **p) { while (**p == ' ' || **p == '\t') (*p)++; }
 
-/* Lấy ra từ đầu tiên (không tính khoảng trắng) trong chuỗi p, trả về con trỏ
- * tới chỗ bắt đầu và độ dài qua *len. Không copy, không thêm ký tự null —
- * chỉ "cắt" ra một đoạn trong buffer dòng lệnh gốc. Dùng để tách dòng lệnh
- * thành "tên lệnh" + "phần còn lại". */
+/* Extracts the first word (whitespace excluded) from string p, returning a
+ * pointer to its start and its length via *len. No copying, no null
+ * terminator added — it just "slices" a span out of the original
+ * command-line buffer. Used to split a line into "command name" + "rest". */
 static const char *first_word(const char *p, size_t *len) {
     skip_ws(&p);
     const char *start = p;
@@ -31,18 +34,19 @@ static const char *first_word(const char *p, size_t *len) {
     return start;
 }
 
-/* Đúng khi kênh điều khiển tới Tracker đang sống và đã JOIN xong; các lệnh
- * cần Tracker (list/search/get/share lúc online) đều kiểm tra cái này trước. */
+/* True when the control channel to the Tracker is alive and JOIN has
+ * completed; commands that need the Tracker (list/search/get/share while
+ * online) all check this first. */
 static int is_connected(peer_ctx_t *ctx) { return ctx->link.state == LINK_READY; }
 
-/* Xử lý lệnh "share <đường dẫn>": kiểm tra file hợp lệ ở máy mình (là file
- * thường, đọc được, kích thước/tên file đúng giới hạn giao thức, chưa chia
- * sẻ trước đó), rồi:
- *  - nếu đang online: gửi SHARE lên Tracker (danh sách share cục bộ chỉ cập
- *    nhật khi Tracker trả lời OK, xem link.c, để tránh lưu nhầm 1 file bị
- *    Tracker từ chối);
- *  - nếu đang offline: thêm thẳng vào danh sách cục bộ và báo thành công
- *    luôn (sẽ gửi lại cho Tracker khi nối lại được, xem link.c reconnect). */
+/* Handles "share <path>": checks the file is valid locally (a regular,
+ * readable file, name/size within protocol limits, not already shared),
+ * then:
+ *  - if online: sends SHARE to the Tracker (the local share list is only
+ *    updated once the Tracker replies OK, see link.c, so a file the
+ *    Tracker rejects never gets recorded as shared by mistake);
+ *  - if offline: adds it straight to the local list and reports success
+ *    immediately (it's resent to the Tracker on reconnect, see link.c). */
 static void cmd_share(peer_ctx_t *ctx, const char *arg) {
     skip_ws(&arg);
     if (*arg == '\0') { printf("ERR BAD_COMMAND usage: share <path>\n"); return; }
@@ -61,9 +65,9 @@ static void cmd_share(peer_ctx_t *ctx, const char *arg) {
         printf("ERR BAD_COMMAND already shared locally\n"); return;
     }
     if (is_connected(ctx)) {
-        /* shares_add chỉ chạy khi Tracker trả OK (xem link.c), nên nếu
-         * Tracker từ chối (vd ALREADY_SHARED) thì danh sách cục bộ không
-         * bị lưu nhầm 1 file chưa thực sự được chấp nhận. */
+        /* shares_add only runs once the Tracker replies OK (see link.c),
+         * so if the Tracker rejects it (e.g. ALREADY_SHARED) the local
+         * list is never left holding a file that wasn't actually accepted. */
         link_send_share(ctx, arg, filename, flen, size);
     } else {
         shares_add(&ctx->shares, arg, filename, flen, size);
@@ -71,9 +75,10 @@ static void cmd_share(peer_ctx_t *ctx, const char *arg) {
     }
 }
 
-/* Xử lý lệnh "unshare <tên file>": kiểm tra tên file hợp lệ và đang thực sự
- * được chia sẻ, rồi gửi UNSHARE lên Tracker (xoá khỏi danh sách cục bộ khi
- * Tracker trả OK) hoặc tự xoá cục bộ luôn nếu đang offline. */
+/* Handles "unshare <name>": checks the filename is valid and actually
+ * shared, then sends UNSHARE to the Tracker (removed from the local list
+ * once the Tracker replies OK) or removes it locally right away if
+ * offline. */
 static void cmd_unshare(peer_ctx_t *ctx, const char *arg) {
     skip_ws(&arg);
     size_t len = strlen(arg);
@@ -87,8 +92,9 @@ static void cmd_unshare(peer_ctx_t *ctx, const char *arg) {
     }
 }
 
-/* Xử lý lệnh "shares": in ra mỗi file đang chia sẻ của chính mình 1 dòng
- * SHARE_ENTRY (chỉ đọc dữ liệu cục bộ, không cần hỏi Tracker). */
+/* Handles "shares": prints one SHARE_ENTRY line per file this peer is
+ * currently sharing (reads purely local data, no Tracker round-trip
+ * needed). */
 static void cmd_shares(peer_ctx_t *ctx) {
     int n = 0;
     for (int i = 0; i < SHARES_MAX; i++) {
@@ -101,16 +107,17 @@ static void cmd_shares(peer_ctx_t *ctx) {
     printf("SHARES_END %d\n", n);
 }
 
-/* Xử lý lệnh "list": xin Tracker gửi toàn bộ catalog (danh sách file mọi
- * người đang chia sẻ); kết quả (FILE .../LIST_END) được link.c in ra sau,
- * không in ngay ở đây vì phải chờ Tracker trả lời. */
+/* Handles "list": asks the Tracker for the whole catalog (every file
+ * anyone is sharing); the result (FILE .../LIST_END) is printed later by
+ * link.c, not here, since it has to wait for the Tracker's reply. */
 static void cmd_list(peer_ctx_t *ctx) {
     if (!is_connected(ctx)) { printf("ERR NOT_CONNECTED not connected\n"); return; }
     link_send_list(ctx);
 }
 
-/* Xử lý lệnh "search <từ khoá>": kiểm tra từ khoá hợp lệ rồi hỏi Tracker
- * tìm file khớp tên (kết quả cũng được trả về và in sau, giống "list"). */
+/* Handles "search <keyword>": validates the keyword then asks the Tracker
+ * for name matches (the result also comes back and is printed later, same
+ * as "list"). */
 static void cmd_search(peer_ctx_t *ctx, const char *arg) {
     skip_ws(&arg);
     size_t len = strlen(arg);
@@ -119,11 +126,13 @@ static void cmd_search(peer_ctx_t *ctx, const char *arg) {
     link_send_search(ctx, arg, len);
 }
 
-/* Xử lý lệnh "get <chủ file> <tên file>": tách 2 từ (tên người chia sẻ +
- * tên file), chặn ngay nếu đang tải dở file khác (mỗi peer chỉ tải 1 file
- * một lúc, xem download.c), rồi gửi GET lên Tracker kèm số kênh muốn dùng
- * (ctx->requested_streams). Phiên tải thật sự chỉ được tạo sau, khi Tracker
- * trả GET_OK (xem download_on_get_ok). */
+/* Handles "get <owner> <filename>": splits off the two words (owner name +
+ * filename), rejects immediately if another download is already in
+ * progress (each peer downloads at most one file at a time, see
+ * download.c), then sends GET to the Tracker along with the requested
+ * stream count (ctx->requested_streams). The actual download session is
+ * only created later, once the Tracker replies GET_OK (see
+ * download_on_get_ok). */
 static void cmd_get(peer_ctx_t *ctx, const char *arg) {
     if (!is_connected(ctx)) { printf("ERR NOT_CONNECTED not connected\n"); return; }
     size_t ownerlen; const char *owner = first_word(arg, &ownerlen);
@@ -136,15 +145,16 @@ static void cmd_get(peer_ctx_t *ctx, const char *arg) {
     link_send_get(ctx, owner, ownerlen, rest, flen, ctx->requested_streams);
 }
 
-/* Xử lý lệnh "cancel": huỷ phiên tải đang chạy, nếu có (báo lỗi nếu lúc đó
- * không có phiên tải nào). */
+/* Handles "cancel": aborts the running download, if any (reports an error
+ * if there isn't one). */
 static void cmd_cancel(peer_ctx_t *ctx) {
     if (!download_is_active(ctx)) { printf("ERR BAD_COMMAND no active download\n"); return; }
     download_cancel(ctx);
 }
 
-/* Xử lý lệnh "status": in 1 dòng tóm tắt — trạng thái kết nối Tracker, tên
- * file đang tải (nếu có), và số phiên đang gửi file cho người khác. */
+/* Handles "status": prints one summary line — Tracker connection state,
+ * the file currently being downloaded (if any), and how many sessions are
+ * currently sending files to other peers. */
 static void cmd_status(peer_ctx_t *ctx) {
     const char *trk = (ctx->link.state == LINK_READY) ? "READY" : "DISCONNECTED";
     char dlbuf[NAME_MAX_LEN + 1] = "none";
@@ -156,23 +166,25 @@ static void cmd_status(peer_ctx_t *ctx) {
     printf("STATUS tracker=%s download=%s uploads=%d\n", trk, dlbuf, uploads);
 }
 
-/* Xử lý lệnh "help": in danh sách lệnh gọn trong 1 dòng. */
+/* Handles "help": prints the command list in one compact line. */
 static void cmd_help(void) {
     printf("commands: share <path> | unshare <name> | shares | list | search <kw> | "
            "get <owner> <name> | cancel | status | quit | help\n");
 }
 
-/* Hàm điều phối chính (SPEC 8.2): tách từ đầu tiên làm tên lệnh, phần còn
- * lại của dòng là tham số, rồi gọi đúng cmd_* tương ứng. Riêng "quit" không
- * tách thành hàm cmd_* riêng vì cần chờ Tracker trả lời QUIT trước (tối đa
- * 1 giây) rồi mới thoát process, để có cơ hội đóng kết nối cho sạch. */
+/* Main dispatcher (SPEC 8.2): splits off the first word as the command
+ * name, the rest of the line as its argument, then calls the matching
+ * cmd_*. "quit" is not split into its own cmd_* function because it needs
+ * to wait for the Tracker's QUIT reply (up to 1 second) before exiting the
+ * process, to get a chance at a clean connection close. */
 void cli_handle_line(peer_ctx_t *ctx, const char *line) {
     size_t wlen; const char *word = first_word(line, &wlen);
     const char *rest = word + wlen;
 
-    if (wlen == 0) return; /* dòng trống (chỉ toàn khoảng trắng), bỏ qua */
-    /* So độ dài trước rồi mới strncmp để tránh so trùng 1 phần tên lệnh dài
-     * hơn (vd gõ "status123" không bị nhận nhầm thành "status"). */
+    if (wlen == 0) return; /* empty line (whitespace only), ignore */
+    /* Compare the length first, then strncmp, to avoid matching a prefix of
+     * a longer command name (e.g. typing "status123" is not mistaken for
+     * "status"). */
     if (wlen == 5 && strncmp(word, "share", 5) == 0) cmd_share(ctx, rest);
     else if (wlen == 7 && strncmp(word, "unshare", 7) == 0) cmd_unshare(ctx, rest);
     else if (wlen == 6 && strncmp(word, "shares", 6) == 0) cmd_shares(ctx);
@@ -185,11 +197,12 @@ void cli_handle_line(peer_ctx_t *ctx, const char *line) {
     else if (wlen == 4 && strncmp(word, "quit", 4) == 0) {
         if (is_connected(ctx)) {
             link_send_quit(ctx);
-            /* Chờ tối đa 1 giây, vừa chờ vừa poll() đọc dữ liệu từ Tracker
-             * (link_on_readable sẽ tự xử lý frame QUIT_OK/ERR và cập nhật
-             * ctx->link.state). Vòng lặp dừng sớm nếu link không còn READY
-             * nữa (coi như đã đóng xong), hoặc hết 1 giây thì thoát luôn dù
-             * Tracker chưa kịp trả lời. */
+            /* Wait at most 1 second, polling for data from the Tracker
+             * meanwhile (link_on_readable handles the QUIT_OK/ERR frame
+             * itself and updates ctx->link.state). The loop stops early
+             * once the link is no longer READY (the close is considered
+             * done), or exits anyway after 1 second even if the Tracker
+             * hasn't replied yet. */
             long deadline = now_ms() + 1000;
             while (now_ms() < deadline && ctx->link.state == LINK_READY) {
                 struct pollfd pfd = { .fd = ctx->link.fd, .events = POLLIN };
