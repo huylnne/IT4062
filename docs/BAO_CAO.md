@@ -175,7 +175,7 @@ Gửi từng chunk rồi chờ ACK thì chậm, gửi dồn hết thì dữ li�
 1. Peer kết nối tới Tracker và gửi JOIN kèm username.
 2. Peer B gửi SHARE (tên file, dung lượng); Tracker kiểm tra (mục 4.3) rồi thêm vào catalog.
 3. Peer A gửi LIST (toàn bộ danh sách) hoặc SEARCH (từ khóa, khớp một phần tên, không phân biệt hoa thường). Danh sách dài thì chia nhiều frame.
-4. Peer A gửi GET (chủ file, tên file). Tracker kiểm tra: A đã JOIN chưa, có phải file của chính A không, chủ file còn online không, file còn trong catalog không, nguồn còn chỗ không (tối đa 2 phiên). Không đạt thì trả ERR hoặc BUSY.
+4. Peer A gửi GET (chủ file, tên file). Tracker kiểm tra: A đã JOIN chưa, có phải file của chính A không, chủ file còn online không, file còn trong catalog không, nguồn còn chỗ không (tối đa 10 phiên). Không đạt thì trả ERR hoặc BUSY.
 5. Hợp lệ thì Tracker tạo mã phiên, gửi SEND_REQ cho Peer B và GET_OK (kèm dung lượng, số chunk) cho Peer A. Peer B gửi từng chunk, Tracker chuyển tiếp, Peer A ghi xuống đĩa và gửi ACK.
 6. Gửi hết một lượt, Peer B gửi DONE kèm SHA-256. Peer A xin lại phần thiếu nếu có, kiểm tra SHA-256, đổi tên file rồi gửi OK. Tracker chuyển OK cho Peer B và đóng phiên, không giữ bản sao nào.
 
@@ -206,7 +206,7 @@ Tracker chạy một luồng với poll() nên một client chậm không chặn
 | Người tải bấm hủy | Peer gửi CANCEL; Tracker báo ABORT cho nguồn và đóng phiên; người tải xóa .part. Catalog không đổi. |
 | Nguồn gỡ file (UNSHARE) hoặc rớt mạng giữa chừng | Tracker gửi SOURCE_GONE cho mọi người đang tải file đó (họ dừng, xóa .part, báo lỗi) và gỡ file khỏi catalog (rớt mạng thì gỡ mọi file của nguồn). |
 | Nguồn xóa hoặc sửa file trên đĩa | Khi được yêu cầu gửi, nguồn kiểm tra lại dung lượng; không mở được, dung lượng khác hoặc đọc lỗi giữa chừng thì báo ERR, Tracker đổi thành SOURCE_GONE cho người tải. |
-| Nhiều người cùng tải một nguồn | Mỗi nguồn phục vụ tối đa 2 phiên cùng lúc (K = 2); hết chỗ thì Tracker trả BUSY để thử lại sau. Mỗi người tải một file một lúc. |
+| Nhiều người cùng tải một nguồn | Mỗi nguồn phục vụ tối đa 10 phiên cùng lúc (K = 10, `SESSIONS_PER_SOURCE` trong `common/protocol.h`); hết chỗ thì Tracker trả BUSY để thử lại sau. Mỗi người tải một file một lúc. |
 | Người tải rớt mạng đột ngột | Tracker báo ABORT cho nguồn, đóng phiên, xóa người đó khỏi danh sách online. |
 | Người tải đọc quá chậm (bộ đệm đầy) | Thiết kế cơ sở: cửa sổ W đầy nên bên gửi tự chậm lại; hàng đợi gửi tới client vượt 1 MB thì Tracker coi client bị treo và đóng kết nối. Thiết kế bổ sung ở mục 6.4 (mốc cao/thấp) chưa cài. |
 | Tracker mất kết nối | Thiết kế bổ sung ở mục 6.5 (PING/PONG, tự nối lại, đăng ký lại file) — chưa cài. |

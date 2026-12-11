@@ -117,11 +117,14 @@ unshare b.pdf
 Bob kỳ vọng nhận `FAILED name=b.pdf reason=SOURCE_GONE`, và nếu gõ
 `list` lại sẽ thấy file đã biến mất khỏi catalog.
 
-**c) Nhiều người cùng tải một nguồn (giới hạn K=2 → BUSY):**
-Mở thêm terminal thứ 4 và thứ 5 (carol, dave), cả 3 (bob, carol, dave)
-cùng `get alice b.pdf` gần như đồng thời khi alice chỉ phục vụ tối
-đa 2 phiên cùng lúc — người thứ 3 kỳ vọng nhận `BUSY owner=alice`.
-Tình huống này cần nhiều terminal nên chỉ làm nếu còn thời gian.
+**c) Nhiều người cùng tải một nguồn (giới hạn K=10 → BUSY):**
+Mỗi nguồn giờ phục vụ tối đa 10 phiên cùng lúc (`SESSIONS_PER_SOURCE` trong
+`common/protocol.h`), nên demo trực tiếp bằng tay cần tới 11 terminal tải
+cùng lúc — không thực tế cho buổi demo. Tình huống này đã được test tự
+động bao phủ đầy đủ ở `tests/e2e_catalog.sh` (kịch bản `busy_limit`: mở
+10 phiên tải cùng lúc từ một nguồn, phiên thứ 11 nhận đúng
+`BUSY owner=busy_src`) — chạy `make test` ở Bước 6 là đủ để chứng minh,
+không cần làm tay phần này nữa.
 
 ## 1. Build
 

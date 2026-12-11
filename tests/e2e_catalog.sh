@@ -58,19 +58,25 @@ else
     tlog_fail "dup_share_local_reject" "$(tail -1 "$(peer_log alice)")"
 fi
 
-# busy_limit: three concurrent GETs from one source, third gets BUSY
-mkdir -p "$dir/share_src" "$dir/dlx" "$dir/dly" "$dir/dlz"
+# busy_limit: SESSIONS_PER_SOURCE (common/protocol.h) concurrent GETs from
+# one source all start; the next one past the limit gets BUSY.
+mkdir -p "$dir/share_src"
 head -c 2000000 /dev/urandom > "$dir/share_src/busy.bin"
 start_peer busy_src "$PORT" "$dir/dl_busy_src"
-start_peer busy_x "$PORT" "$dir/dlx" --fault-disk-delay=50
-start_peer busy_y "$PORT" "$dir/dly" --fault-disk-delay=50
-start_peer busy_z "$PORT" "$dir/dlz"
 peer_cmd busy_src "share $dir/share_src/busy.bin"
 wait_for_line "$(peer_log busy_src)" "^SHARED busy.bin 2000000\$" 5
-peer_cmd busy_x "get busy_src busy.bin"
-peer_cmd busy_y "get busy_src busy.bin"
-wait_for_line "$(peer_log busy_x)" "^GET_STARTED" 5
-wait_for_line "$(peer_log busy_y)" "^GET_STARTED" 5
+
+for i in $(seq 1 10); do
+    mkdir -p "$dir/dl_busy_$i"
+    start_peer "busy_$i" "$PORT" "$dir/dl_busy_$i" --fault-disk-delay=50
+    peer_cmd "busy_$i" "get busy_src busy.bin"
+done
+for i in $(seq 1 10); do
+    wait_for_line "$(peer_log "busy_$i")" "^GET_STARTED" 5
+done
+
+mkdir -p "$dir/dl_busy_z"
+start_peer busy_z "$PORT" "$dir/dl_busy_z"
 peer_cmd busy_z "get busy_src busy.bin"
 if wait_for_line "$(peer_log busy_z)" "^BUSY owner=busy_src\$" 5; then tlog_pass "busy_limit"; else tlog_fail "busy_limit" "$(tail -3 "$(peer_log busy_z)")"; fi
 

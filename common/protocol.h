@@ -22,7 +22,7 @@
 #define MAX_CATALOG      4096
 #define MAX_CONN         512
 #define MAX_SESSIONS     128
-#define SESSIONS_PER_SOURCE 2 /* cap on concurrent downloads one source peer serves */
+#define SESSIONS_PER_SOURCE 10 /* cap on concurrent downloads one source peer serves */
 #define LIST_ENTRIES_PER_FRAME 200 /* paging size for MSG_LIST_RESP, so one listing never exceeds MAX_PAYLOAD */
 #define READ_BURST       16 /* max read()/recvbuf_read_fd calls per fd per event-loop iteration, to keep one busy peer from starving others */
 
