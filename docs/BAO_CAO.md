@@ -241,6 +241,17 @@ Kết nối cần đóng chỉ được đánh dấu rồi dọn một lượt �
 
 **Vì sao một luồng.** Không cần khóa (mutex), tránh deadlock và race condition khi cùng sửa catalog; đổi lại chỉ dùng một nhân CPU, đủ cho quy mô bài tập.
 
+**Đánh đổi khi nhiều người cùng tải từ một nguồn (đo thực tế trên localhost, file 20 MB, máy 16 core).** Peer (bên chia sẻ) cũng chỉ một luồng như Tracker, nên đọc đĩa + tính CRC32 (và mã hoá nếu dùng `--key`, mục 3.6) cho *tất cả* phiên đang gửi đều chạy tuần tự trên cùng một luồng đó:
+
+| | 1 người tải | 10 người tải cùng lúc (K=10) |
+|---|---|---|
+| Thời gian | 0,52 s | 2,6 s (tổng) |
+| Throughput | ~38 MB/s | ~77 MB/s gộp (≈2×, không phải ≈10×) |
+| CPU tiến trình nguồn | thấp | tăng dần tới ~60% một nhân lúc cao điểm |
+| Tính đúng dữ liệu | OK | OK, cả 10 bản tải về đều khớp SHA-256 |
+
+Tức là tăng `SESSIONS_PER_SOURCE` lên 10 (mục 4.1) đúng về giao thức — Tracker cho vào đủ 10 phiên, dữ liệu vẫn toàn vẹn — nhưng **không giúp tổng tốc độ nhanh gấp 10 lần**, vì nút thắt không nằm ở Tracker (Tracker vẫn chỉ relay byte thô, RAM vẫn thấp) mà ở chính một luồng CPU của peer nguồn, bị 10 phiên chia nhau. Đây là đánh đổi "phục vụ được nhiều người hơn" chứ không phải "nhanh hơn cho từng người", và là hệ quả tất yếu của thiết kế đơn luồng ở trên (đã tồn tại từ K=2, chỉ rõ hơn khi K lớn) — ghi nhận là giới hạn đã biết, không sửa trong thiết kế cơ sở vì cần đổi cách peer đọc đĩa/gửi (đa luồng hoặc async I/O), rủi ro cao hơn lợi ích ở quy mô bài tập này.
+
 **Phía Peer.** Peer cũng dùng poll() để vừa nghe lệnh người dùng vừa gửi nhận chunk, và cứ 100 ms kiểm tra để gửi lại chunk quá hạn và in tiến trình. Tracker trả lời lệnh thường theo đúng thứ tự nhận nên Peer ghép câu trả lời với lệnh đầu tiên trong danh sách lệnh đã gửi; frame của phiên tải thì dựa vào transfer_id.
 
 ### 4.3. Kiểm tra dữ liệu đầu vào
