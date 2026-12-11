@@ -6,6 +6,7 @@
 #include "shares.h"
 #include "fault.h"
 #include "crc32.h"
+#include "cipher.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -224,8 +225,21 @@ static void resend_chunk(peer_ctx_t *ctx, upload_session_t *s, uint32_t k, long 
     uint8_t buf[CHUNK_SIZE];
     ssize_t n = pread(s->fd_file, buf, len, (off_t)k * CHUNK_SIZE);
     if (n != (ssize_t)len) { abort_local(ctx, s, ERR_FILE_IO); return; }
+    /* crc32 must cover the plaintext (what the receiver will decrypt back
+     * to), not the ciphertext, so compute it before cipher_xor — same
+     * convention as try_send_pending below. Can't use enqueue_ch_frame
+     * here since it would crc32 whatever bytes it's handed, i.e. the
+     * already-encrypted ones. */
+    uint32_t crc = crc32_compute(buf, len);
+    if (ctx->data_key_len > 0) cipher_xor(ctx->data_key, ctx->data_key_len, s->tid, k, buf, len);
     upload_channel_t *ch = &s->ch[c];
-    enqueue_ch_frame(ch, MSG_CHUNK, 0, s->tid, k, buf, len);
+    uint8_t hdrbuf[HEADER_LEN];
+    frame_header_t h = {0};
+    h.magic = MAGIC; h.version = PROTO_VERSION; h.type = MSG_CHUNK;
+    h.transfer_id = s->tid; h.chunk_id = k; h.length = len; h.crc32 = crc;
+    frame_header_encode(&h, hdrbuf);
+    bq_append(&ch->sendq, hdrbuf, HEADER_LEN);
+    bq_append(&ch->sendq, buf, len);
     s->chunk_sent_at[k] = now;
     s->sent_frames++; s->resent_frames++;
 }
@@ -278,6 +292,14 @@ static void try_send_pending(peer_ctx_t *ctx, upload_session_t *s, int c, long n
         ch->inflight++;
         if (ch->inflight > s->max_inflight_seen) s->max_inflight_seen = ch->inflight;
         if (!dropped) {
+            /* Encrypt last, after the fault-corrupt flip above: crc stays
+             * the plaintext's (so a corrupted first send is still
+             * detectable after the receiver decrypts it back), and what
+             * actually goes on the wire is the ciphertext of whatever buf
+             * holds at this point (corrupted or not). No-op when no --key
+             * was given (data_key_len == 0), so plaintext behavior/tests
+             * are unaffected by default. */
+            if (ctx->data_key_len > 0) cipher_xor(ctx->data_key, ctx->data_key_len, s->tid, k, buf, len);
             uint8_t hdrbuf[HEADER_LEN];
             frame_header_t h = {0};
             h.magic = MAGIC; h.version = PROTO_VERSION; h.type = MSG_CHUNK;

@@ -195,6 +195,16 @@ LIST và SEARCH được Tracker tra thẳng trong catalog của mình, không h
 
 Mã lỗi trong ERR: BAD_FRAME, NOT_JOINED, ALREADY_JOINED, NAME_TAKEN, BAD_USERNAME, BAD_FILENAME, BAD_SIZE, ALREADY_SHARED, NOT_FOUND, OWNER_OFFLINE, SELF_GET, TIMEOUT, NO_PROGRESS, FILE_IO, HASH_MISMATCH, UNKNOWN_TYPE và FULL (catalog hoặc bảng phiên đầy). Payload của từng loại, mã lỗi và các hằng số (64 KB, W, các mốc thời gian) đã ghi trong `docs/protocol.md` và `common/protocol.h`; các mã "đề xuất" sẽ được bổ sung khi cài đặt mục 6.
 
+### 3.6. Mã hoá tuỳ chọn cho nội dung file (`--key`) — **đã cài đặt**
+
+Theo mặc định payload của CHUNK (nội dung file thật) đi qua Tracker ở dạng thường (plaintext) — Tracker chỉ chuyển tiếp byte thô nên không cần hiểu nội dung, nhưng ai chặn được gói tin trên đường truyền vẫn đọc được. Để chống nghe lén thụ động, peer có thể khởi động kèm `--key <chuỗi bí mật>`: cả hai bên (người chia sẻ và người tải) phải dùng **cùng một khoá** đặt trước ngoài băng (out-of-band, giống mật khẩu Wi-Fi), Tracker không cần và không biết khoá này.
+
+- Cơ chế: `common/cipher.c` sinh keystream bằng SHA-256 (đã có sẵn, không dùng thư viện ngoài) theo công thức `SHA256(key || transfer_id || chunk_id || counter)`, rồi XOR với payload của CHUNK. Mỗi chunk của mỗi phiên tải có keystream riêng (nhờ `transfer_id`+`chunk_id` trong khoá đầu vào của hàm băm) nên không bị lặp lại giữa các chunk khác nhau.
+- CRC32 của frame luôn tính trên bản rõ (trước khi mã hoá ở nguồn, sau khi giải mã ở người tải) nên cơ chế phát hiện hỏng/mất gói (NACK, REQ_RANGE, mục 3.2) hoạt động y hệt dù có bật mã hoá hay không.
+- Nếu hai bên đặt `--key` khác nhau: mọi chunk đều sai CRC32 sau khi giải mã → NACK liên tục → hết `MAX_RETRIES` → phiên báo lỗi `TIMEOUT`, không treo, không crash (đã kiểm tra thủ công).
+- Không truyền `--key` ở peer nào thì hành vi giữ nguyên như trước (plaintext) — mặc định không đổi, không ảnh hưởng tới các test đã có.
+- **Giới hạn đã biết:** đây là mã hoá đối xứng khoá dùng chung đơn giản (tự viết trên nền SHA-256 có sẵn), đảm bảo **tính bí mật** (confidentiality) chống nghe lén thụ động kể cả từ chính Tracker, nhưng CRC32 không phải MAC nên **không chống được giả mạo chủ động** (một kẻ tấn công chủ động có thể sửa ciphertext và không bị CRC32 phát hiện nếu khéo tính lại); JOIN/SHARE/GET (kênh điều khiển) vẫn không mã hoá. Đây là lựa chọn có chủ đích để giữ đơn giản, không phải thiếu sót.
+
 ## 4. Xử lý lỗi, phục vụ đồng thời và kiểm tra đầu vào (đã cài đặt)
 
 Tracker chạy một luồng với poll() nên một client chậm không chặn client khác, và mọi dữ liệu từ mạng đều bị kiểm tra trước khi dùng.

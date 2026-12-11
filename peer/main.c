@@ -51,6 +51,7 @@ int main(int argc, char **argv) {
     const char *dl_arg = "download";
     uint8_t streams_arg = 0;
     int exit_when_idle = 0;
+    const char *key_arg = NULL;
     fault_opts_t fault; fault_init(&fault);
 
     /* Minimal hand-rolled argv parser: recognized flags consume their
@@ -67,14 +68,19 @@ int main(int argc, char **argv) {
             }
             streams_arg = (uint8_t)v;
         } else if (strcmp(argv[i], "--exit-when-idle") == 0) exit_when_idle = 1;
+        else if (strcmp(argv[i], "--key") == 0 && i + 1 < argc) key_arg = argv[++i];
         else if (fault_parse_arg(&fault, argv[i])) { /* consumed */ }
         else {
-            fprintf(stderr, "usage: %s --tracker HOST:PORT --user NAME [--dl DIR] [--streams N] [--exit-when-idle]\n", argv[0]);
+            fprintf(stderr, "usage: %s --tracker HOST:PORT --user NAME [--dl DIR] [--streams N] [--key SECRET] [--exit-when-idle]\n", argv[0]);
             return 1;
         }
     }
     if (!tracker_arg || !user_arg) {
         fprintf(stderr, "--tracker and --user are required\n");
+        return 1;
+    }
+    if (key_arg && strlen(key_arg) > DATA_KEY_MAX_LEN) {
+        fprintf(stderr, "--key must be at most %d bytes\n", DATA_KEY_MAX_LEN);
         return 1;
     }
     /* Test-only override (SPEC 8.3): forces a fixed send window regardless
@@ -101,6 +107,10 @@ int main(int argc, char **argv) {
     snprintf(ctx.dl_dir, sizeof ctx.dl_dir, "%s", dl_arg);
     ctx.requested_streams = streams_arg;
     ctx.exit_when_idle = exit_when_idle;
+    if (key_arg) {
+        ctx.data_key_len = strlen(key_arg);
+        memcpy(ctx.data_key, key_arg, ctx.data_key_len);
+    }
 
     if (link_initial_connect(&ctx) != 0) {
         fprintf(stderr, "could not connect/join tracker at %s\n", tracker_arg);

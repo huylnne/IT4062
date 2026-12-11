@@ -8,6 +8,7 @@
 #include "validate.h"
 #include "crc32.h"
 #include "sha256.h"
+#include "cipher.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -493,7 +494,21 @@ static void handle_channel_frame(peer_ctx_t *ctx, int c, const frame_header_t *h
         s->nack_count++;
         return;
     }
-    uint32_t actual_crc = crc32_compute(payload, hdr->length);
+    /* Decrypt into a local copy before anything else (crc32 check
+     * included): the sender's crc32 always covers the plaintext (see
+     * upload.c), so with --key set the wire bytes are ciphertext and must
+     * be turned back into plaintext first. A plain uint8_t[] copy is used
+     * instead of decrypting `payload` in place, since it points straight
+     * into the channel's read buffer. No-op (data points at payload
+     * unchanged) when no --key was given. */
+    uint8_t plain[CHUNK_SIZE];
+    const uint8_t *data = payload;
+    if (ctx->data_key_len > 0) {
+        memcpy(plain, payload, hdr->length);
+        cipher_xor(ctx->data_key, ctx->data_key_len, hdr->transfer_id, k, plain, hdr->length);
+        data = plain;
+    }
+    uint32_t actual_crc = crc32_compute(data, hdr->length);
     if (actual_crc != hdr->crc32) {
         send_ctrl_frame(ctx, s, c, MSG_NACK, 0, (uint8_t)(ch->quota - ch->used), k,
                          (const uint8_t[]){NACK_BAD_CRC}, 1);
@@ -517,7 +532,7 @@ static void handle_channel_frame(peer_ctx_t *ctx, int c, const frame_header_t *h
     int slot = -1;
     for (int i = base; i < base + ch->quota; i++) if (!s->slots[i].used) { slot = i; break; }
     if (slot < 0) { /* shouldn't happen if used<quota */ return; }
-    memcpy(s->slots[slot].buf, payload, hdr->length);
+    memcpy(s->slots[slot].buf, data, hdr->length);
     s->slots[slot].len = hdr->length;
     s->slots[slot].chunk = k;
     s->slots[slot].used = 1;

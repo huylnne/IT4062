@@ -15,6 +15,7 @@
 #include "frame.h"
 #include "util.h"
 #include "sha256.h"
+#include "cipher.h"
 
 /* ---- Tracker link (SPEC 7.4, 7.10) ---- */
 
@@ -254,6 +255,15 @@ typedef struct {
     uint8_t requested_streams; /* --streams, 0 = default */
     int exit_when_idle;
     int stdin_eof;
+
+    /* --key (optional): pre-shared key for DATA-channel CHUNK payload
+     * confidentiality (see common/cipher.h). data_key_len == 0 means no
+     * key was given, so upload.c/download.c skip encryption entirely and
+     * behave exactly as before (plaintext, the default). Both the sending
+     * and receiving peer must be started with the same --key or every
+     * chunk will fail its CRC32 check and the transfer will stall/abort. */
+    uint8_t data_key[DATA_KEY_MAX_LEN];
+    size_t data_key_len;
 
     upload_session_t uploads[SESSIONS_PER_SOURCE];
     download_session_t download; /* at most 1 active */
