@@ -1,24 +1,25 @@
 /* common/frame.c
- * Implements big-endian integer codecs, frame header encode/decode/validate,
- * str field codec, and the receive-buffer frame splitter (SPEC 3.2).
+ * Cài đặt bộ mã hoá/giải mã số nguyên big-endian, mã hoá/giải mã/kiểm tra
+ * header frame, mã hoá/giải mã trường str, và bộ tách frame từ buffer nhận
+ * (SPEC 3.2).
  */
 #include "frame.h"
 #include <string.h>
 #include <unistd.h>
 
-/* Writes v as 2 bytes in network (big-endian) order at p[0..1]. */
+/* Ghi v thành 2 byte theo thứ tự mạng (big-endian) vào p[0..1]. */
 void put_u16(uint8_t *p, uint16_t v) {
     p[0] = (uint8_t)(v >> 8);
     p[1] = (uint8_t)(v);
 }
-/* Writes v as 4 bytes in network (big-endian) order at p[0..3]. */
+/* Ghi v thành 4 byte theo thứ tự mạng (big-endian) vào p[0..3]. */
 void put_u32(uint8_t *p, uint32_t v) {
     p[0] = (uint8_t)(v >> 24);
     p[1] = (uint8_t)(v >> 16);
     p[2] = (uint8_t)(v >> 8);
     p[3] = (uint8_t)(v);
 }
-/* Writes v as 8 bytes in network (big-endian) order at p[0..7]. */
+/* Ghi v thành 8 byte theo thứ tự mạng (big-endian) vào p[0..7]. */
 void put_u64(uint8_t *p, uint64_t v) {
     p[0] = (uint8_t)(v >> 56);
     p[1] = (uint8_t)(v >> 48);
@@ -29,16 +30,16 @@ void put_u64(uint8_t *p, uint64_t v) {
     p[6] = (uint8_t)(v >> 8);
     p[7] = (uint8_t)(v);
 }
-/* Reads 2 big-endian bytes at p[0..1] back into a uint16_t. */
+/* Đọc 2 byte big-endian tại p[0..1] thành uint16_t. */
 uint16_t get_u16(const uint8_t *p) {
     return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
 }
-/* Reads 4 big-endian bytes at p[0..3] back into a uint32_t. */
+/* Đọc 4 byte big-endian tại p[0..3] thành uint32_t. */
 uint32_t get_u32(const uint8_t *p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
            ((uint32_t)p[2] << 8) | (uint32_t)p[3];
 }
-/* Reads 8 big-endian bytes at p[0..7] back into a uint64_t. */
+/* Đọc 8 byte big-endian tại p[0..7] thành uint64_t. */
 uint64_t get_u64(const uint8_t *p) {
     return ((uint64_t)p[0] << 56) | ((uint64_t)p[1] << 48) |
            ((uint64_t)p[2] << 40) | ((uint64_t)p[3] << 32) |
@@ -46,9 +47,10 @@ uint64_t get_u64(const uint8_t *p) {
            ((uint64_t)p[6] << 8) | (uint64_t)p[7];
 }
 
-/* Serializes hdr's fields into the wire layout, HEADER_LEN (22) bytes:
- * magic(2) version(1) type(1) flags(1) rwnd(1) transfer_id(4) chunk_id(4)
- * length(4) crc32(4), all multi-byte fields big-endian (SPEC 3.1). */
+/* Đóng gói các trường của hdr thành đúng bố cục trên dây truyền, đủ
+ * HEADER_LEN (22) byte: magic(2) version(1) type(1) flags(1) rwnd(1)
+ * transfer_id(4) chunk_id(4) length(4) crc32(4), mọi trường nhiều byte đều
+ * big-endian (SPEC 3.1). */
 void frame_header_encode(const frame_header_t *hdr, uint8_t *buf) {
     put_u16(buf + 0, hdr->magic);
     buf[2] = hdr->version;
@@ -61,9 +63,9 @@ void frame_header_encode(const frame_header_t *hdr, uint8_t *buf) {
     put_u32(buf + 18, hdr->crc32);
 }
 
-/* Inverse of frame_header_encode: extracts the fixed HEADER_LEN-byte layout
- * into hdr. Pure extraction, no range/semantic checks here -- see
- * frame_header_validate for that. */
+/* Ngược lại với frame_header_encode: tách bố cục HEADER_LEN byte cố định
+ * thành hdr. Chỉ thuần tách trường, không kiểm tra phạm vi/ý nghĩa hợp lệ
+ * gì ở đây — việc đó do frame_header_validate đảm nhiệm. */
 void frame_header_decode(const uint8_t *buf, frame_header_t *hdr) {
     hdr->magic = get_u16(buf + 0);
     hdr->version = buf[2];
@@ -76,10 +78,10 @@ void frame_header_decode(const uint8_t *buf, frame_header_t *hdr) {
     hdr->crc32 = get_u32(buf + 18);
 }
 
-/* True if t is one of the message type codes defined in protocol.h (SPEC
- * section 5), regardless of which connection kind it is allowed on. Used
- * as the first classification step before the stricter data-connection
- * whitelist below. */
+/* Đúng nếu t là 1 trong các mã loại message định nghĩa ở protocol.h (SPEC
+ * mục 5), bất kể loại kết nối nào được phép dùng nó. Đây là bước phân loại
+ * đầu tiên, trước khi áp danh sách hẹp hơn dành riêng cho kết nối data ở
+ * dưới. */
 static int type_is_known(uint8_t t) {
     switch (t) {
     case MSG_JOIN: case MSG_QUIT: case MSG_SHARE: case MSG_UNSHARE:
@@ -96,10 +98,10 @@ static int type_is_known(uint8_t t) {
     }
 }
 
-/* True if t is one of the message types a DATA connection (the dedicated
- * socket used for chunk transfer, as opposed to the control connection to
- * the Tracker/peer) is allowed to carry. Control-only types (JOIN, LIST,
- * GET, ...) must never appear here. */
+/* Đúng nếu t là 1 trong các loại message mà kết nối DATA (socket riêng dùng
+ * để truyền chunk, khác với kết nối control nói chuyện với Tracker/peer)
+ * được phép mang. Các loại chỉ dành cho control (JOIN, LIST, GET...) không
+ * bao giờ được xuất hiện ở đây. */
 static int type_allowed_on_data_conn(uint8_t t) {
     switch (t) {
     case MSG_CHUNK: case MSG_ACK: case MSG_NACK: case MSG_REQ_RANGE:
@@ -110,15 +112,15 @@ static int type_allowed_on_data_conn(uint8_t t) {
     }
 }
 
-/* rwnd is only meaningful on ACK, NACK, REQ_RANGE; must be 0 otherwise. */
+/* rwnd chỉ có ý nghĩa với ACK, NACK, REQ_RANGE; mọi loại khác phải bằng 0. */
 static int rwnd_allowed(uint8_t t) {
     return t == MSG_ACK || t == MSG_NACK || t == MSG_REQ_RANGE;
 }
 
-/* See frame.h for the full contract. Checks run in a fixed priority order
- * (magic, version, type, reserved flags, length, rwnd, data-conn
- * restriction) so that, e.g., a frame with a bad magic is always reported
- * as ERR_BAD_FRAME rather than some later, less fundamental problem. */
+/* Xem frame.h để biết đầy đủ hợp đồng hàm. Các bước kiểm tra chạy theo thứ
+ * tự ưu tiên cố định (magic, version, type, bit cờ dự trữ, length, rwnd,
+ * giới hạn kết nối data) để vd 1 frame sai magic luôn được báo là
+ * ERR_BAD_FRAME, thay vì 1 lỗi khác ít cơ bản hơn xảy ra sau đó. */
 int frame_header_validate(const frame_header_t *hdr, int is_data_conn) {
     if (hdr->magic != MAGIC) return ERR_BAD_FRAME;
     if (hdr->version != PROTO_VERSION) return ERR_BAD_VERSION;
@@ -130,9 +132,10 @@ int frame_header_validate(const frame_header_t *hdr, int is_data_conn) {
     return 0;
 }
 
-/* Encodes a Pascal-style string (1-byte length prefix, no NUL terminator,
- * SPEC's "str" type) into buf at *off. The 1-byte prefix caps strings at
- * 255 bytes, matching NAME_MAX_LEN / USER_MAX_LEN limits elsewhere. */
+/* Mã hoá 1 chuỗi kiểu Pascal (1 byte độ dài đứng trước, không có ký tự NUL
+ * kết thúc — đúng kiểu "str" trong SPEC) vào buf tại *off. Tiền tố 1 byte
+ * giới hạn chuỗi tối đa 255 byte, khớp với giới hạn NAME_MAX_LEN/
+ * USER_MAX_LEN ở nơi khác. */
 int put_str(uint8_t *buf, size_t cap, size_t *off, const char *s, size_t len) {
     if (len > 255) return -1;
     if (*off + 1 + len > cap) return -1;
@@ -142,10 +145,11 @@ int put_str(uint8_t *buf, size_t cap, size_t *off, const char *s, size_t len) {
     return 0;
 }
 
-/* Decodes a "str" field written by put_str. Zero-copy: *out aliases into
- * buf rather than being allocated/copied, so the caller must not use *out
- * past the lifetime of buf (see recv_buf_t's payload-pointer lifetime
- * notes below for the frame-splitter's specific case). */
+/* Giải mã 1 trường "str" do put_str ghi ra. Không copy dữ liệu: *out trỏ
+ * thẳng vào bên trong buf thay vì cấp phát/copy riêng, nên caller không
+ * được dùng *out quá thời gian sống của buf (xem ghi chú về vòng đời con
+ * trỏ payload của recv_buf_t bên dưới, cho trường hợp cụ thể của bộ tách
+ * frame). */
 int get_str(const uint8_t *buf, size_t avail, size_t *off,
             const uint8_t **out, size_t *out_len) {
     if (*off + 1 > avail) return -1;
@@ -157,19 +161,19 @@ int get_str(const uint8_t *buf, size_t avail, size_t *off,
     return 0;
 }
 
-/* Resets a freshly-allocated or reused recv_buf_t to the empty state. */
+/* Đưa 1 recv_buf_t vừa cấp phát hoặc tái sử dụng về trạng thái rỗng. */
 void recvbuf_init(recv_buf_t *rb) {
     rb->len = 0;
     rb->off = 0;
     rb->partial_since_ms = 0;
 }
 
-/* Reclaims space by sliding the unconsumed region [off,len) down to 0.
- * Must only be called when the caller no longer needs any previously
- * returned payload pointer (i.e. not from inside recvbuf_extract itself:
- * doing so there would invalidate the very payload it is about to return,
- * since the unconsumed region generally extends past the just-extracted
- * frame's payload bytes -- this was a real bug once, see git history). */
+/* Thu hồi chỗ trống bằng cách dịch vùng chưa tiêu thụ [off,len) về 0. Chỉ
+ * được gọi khi caller không còn cần bất kỳ con trỏ payload nào đã trả về
+ * trước đó (tức là KHÔNG được gọi từ bên trong chính recvbuf_extract: làm
+ * vậy sẽ làm mất hiệu lực đúng cái payload nó sắp trả về, vì vùng chưa tiêu
+ * thụ thường còn kéo dài quá cả phần payload của frame vừa tách — đây từng
+ * là 1 lỗi thật, xem lại lịch sử git). */
 static void recvbuf_compact(recv_buf_t *rb) {
     if (rb->off == 0) return;
     size_t used = rb->len - rb->off;
@@ -179,9 +183,9 @@ static void recvbuf_compact(recv_buf_t *rb) {
 }
 
 int recvbuf_append(recv_buf_t *rb, const uint8_t *data, size_t n) {
-    /* Try to make room by compacting (sliding consumed bytes out) before
-     * giving up: this is safe to call here, unlike inside recvbuf_extract,
-     * because the caller has not been handed any payload pointer yet. */
+    /* Thử dồn bớt (gạt các byte đã tiêu thụ ra ngoài) để lấy chỗ trước khi
+     * chịu thua: gọi ở đây an toàn, khác với bên trong recvbuf_extract, vì
+     * tại đây caller chưa được trao con trỏ payload nào cả. */
     if (RECV_BUF - rb->len < n) recvbuf_compact(rb);
     if (RECV_BUF - rb->len < n) return -1;
     memcpy(rb->data + rb->len, data, n);
@@ -189,9 +193,9 @@ int recvbuf_append(recv_buf_t *rb, const uint8_t *data, size_t n) {
     return 0;
 }
 
-/* See frame.h for the full contract: reads directly into the buffer's free
- * tail to avoid an extra copy through a scratch buffer, which could
- * overflow if a previous partial frame is still sitting in the buffer. */
+/* Xem frame.h để biết đầy đủ hợp đồng hàm: đọc thẳng vào phần đuôi trống
+ * của buffer để khỏi phải copy thêm qua 1 buffer tạm — cách đó có thể tràn
+ * nếu buffer đang còn giữ 1 phần frame dở từ trước. */
 ssize_t recvbuf_read_fd(recv_buf_t *rb, int fd) {
     if (RECV_BUF - rb->len < 1) recvbuf_compact(rb);
     size_t cap = RECV_BUF - rb->len;
@@ -201,6 +205,11 @@ ssize_t recvbuf_read_fd(recv_buf_t *rb, int fd) {
     return n;
 }
 
+/* Thử tách ra đúng 1 frame hoàn chỉnh từ đầu phần dữ liệu chưa tiêu thụ.
+ * Đây là hàm trung tâm của bộ tách frame — gọi liên tục mỗi khi có thêm dữ
+ * liệu tới, cho tới khi trả về 0 (chưa đủ, đợi thêm) thì dừng lại trong
+ * vòng lặp hiện tại. Xem đầy đủ hợp đồng hàm (ý nghĩa giá trị trả về,
+ * vòng đời con trỏ *payload...) ở comment trong frame.h. */
 int recvbuf_extract(recv_buf_t *rb, frame_header_t *hdr,
                      const uint8_t **payload, int is_data_conn,
                      long now_ms, int *err_code) {
@@ -209,20 +218,21 @@ int recvbuf_extract(recv_buf_t *rb, frame_header_t *hdr,
         rb->partial_since_ms = 0;
         return 0;
     }
-    /* Start (or keep) the partial-frame timer as soon as any byte of a new
-     * frame has arrived; "now_ms ? now_ms : 1" just avoids the sentinel 0
-     * (which means "no timer running") in the unlikely case now_ms is 0. */
+    /* Bắt đầu (hoặc giữ nguyên) đồng hồ đếm "đang dở 1 frame" ngay khi có
+     * bất kỳ byte nào của 1 frame mới tới; "now_ms ? now_ms : 1" chỉ để
+     * tránh trùng với giá trị canh gác 0 (nghĩa là "không đang đếm giờ")
+     * trong trường hợp hiếm gặp now_ms đúng bằng 0. */
     if (rb->partial_since_ms == 0) rb->partial_since_ms = now_ms ? now_ms : 1;
 
-    /* A peer that sends a few header bytes and then goes silent must not be
-     * allowed to tie up the buffer/connection forever (SPEC 3.2 step 3). */
+    /* Một peer gửi vài byte header rồi im bặt không được phép giữ
+     * buffer/kết nối mãi mãi (SPEC 3.2 bước 3). */
     if (rb->partial_since_ms &&
         (now_ms - rb->partial_since_ms) > PARTIAL_FRAME_TIMEOUT) {
         *err_code = ERR_BAD_FRAME;
         return -1;
     }
 
-    if (avail < HEADER_LEN) return 0; /* header itself not fully arrived yet */
+    if (avail < HEADER_LEN) return 0; /* bản thân header cũng chưa tới đủ */
 
     frame_header_t h;
     frame_header_decode(rb->data + rb->off, &h);
@@ -232,15 +242,15 @@ int recvbuf_extract(recv_buf_t *rb, frame_header_t *hdr,
         return -1;
     }
     size_t total = HEADER_LEN + h.length;
-    if (avail < total) return 0; /* header ok, but payload still incomplete */
+    if (avail < total) return 0; /* header ok nhưng payload vẫn chưa tới đủ */
 
     *hdr = h;
     *payload = rb->data + rb->off + HEADER_LEN;
 
-    /* Consume by advancing the read offset only -- no memmove here, so the
-     * payload pointer just handed to the caller stays valid (see
-     * recvbuf_compact's comment). The buffer is reclaimed lazily, next
-     * time more room is needed to append. */
+    /* Tiêu thụ chỉ bằng cách tăng offset đọc — không memmove ở đây, để con
+     * trỏ payload vừa trao cho caller vẫn còn hợp lệ (xem comment của
+     * recvbuf_compact). Buffer chỉ được thu hồi khi thật sự cần thêm chỗ để
+     * ghi tiếp (lazy). */
     rb->off += total;
     size_t remain = rb->len - rb->off;
     rb->partial_since_ms = (remain > 0) ? now_ms : 0;

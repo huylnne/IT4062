@@ -1,9 +1,11 @@
-/* tracker/conn.c — connection table management (SPEC 7.1). */
+/* tracker/conn.c — quản lý bảng kết nối (SPEC 7.1). */
 #include "conn.h"
 #include "crc32.h"
 #include <string.h>
 #include <sys/socket.h>
 
+/* Xoá trắng bảng, ghi nhận giới hạn số kết nối thực tế (từ --max-conn), và
+ * đánh dấu mọi slot's fd/session_idx là chưa dùng (-1). */
 void conn_table_init(conn_table_t *ct, int max_conn) {
     memset(ct, 0, sizeof *ct);
     ct->max_conn = max_conn;
@@ -14,11 +16,11 @@ void conn_table_init(conn_table_t *ct, int max_conn) {
     }
 }
 
-/* Finds the first free slot within the effective max_conn limit (ignoring
- * any slots beyond it, even if MAX_CONN is larger) and initializes it fresh
- * for the just-accept()ed fd: kind starts as CONN_NEW (not yet classified as
- * CONTROL or DATA until the first frame is handled). Returns -1 if every
- * slot up to the limit is in use, so the caller must close() fd itself. */
+/* Tìm slot trống đầu tiên trong giới hạn max_conn thực tế (bỏ qua những
+ * slot ngoài giới hạn đó dù MAX_CONN có lớn hơn) và khởi tạo mới cho fd
+ * vừa accept() xong: kind bắt đầu là CONN_NEW (chưa phân loại CONTROL hay
+ * DATA cho tới khi frame đầu tiên được xử lý). Trả -1 nếu mọi slot trong
+ * giới hạn đều đang dùng, caller phải tự close() fd. */
 int conn_alloc(conn_table_t *ct, int fd) {
     int limit = ct->max_conn < MAX_CONN ? ct->max_conn : MAX_CONN;
     for (int i = 0; i < limit; i++) {
@@ -37,19 +39,20 @@ int conn_alloc(conn_table_t *ct, int fd) {
     return -1;
 }
 
-/* Idempotent: only the first call sets the 1s grace deadline, so repeated
- * close triggers (e.g. an error during the grace period) don't push the
- * deadline back out. The conn stays readable/writable until the deadline or
- * until its send queue drains, whichever comes first (checked in main.c). */
+/* Có tính idempotent: chỉ lần gọi đầu tiên mới đặt hạn ân hạn 1 giây, nên
+ * các lần kích hoạt đóng lặp lại sau đó (vd 1 lỗi khác xảy ra trong lúc
+ * đang chờ ân hạn) không đẩy lùi hạn đó ra xa thêm. Conn vẫn đọc/gửi được
+ * bình thường cho tới khi hết hạn hoặc hàng đợi gửi đã rỗng, tuỳ cái nào
+ * đến trước (được kiểm tra ở main.c). */
 void conn_mark_close(conn_t *c, long now) {
     if (c->pending_close) return;
     c->pending_close = 1;
     c->pending_close_deadline_ms = now + 1000;
 }
 
-/* Frees the send-queue buffer and resets the slot to all-zero/unused so
- * conn_alloc() can reuse it. The fd itself must already be close()'d by the
- * caller (this function never touches the socket). */
+/* Giải phóng buffer hàng đợi gửi và reset slot về toàn 0/chưa dùng để
+ * conn_alloc() có thể tái sử dụng. Bản thân fd phải đã được caller close()
+ * từ trước (hàm này không bao giờ đụng tới socket). */
 void conn_release(conn_table_t *ct, int idx) {
     (void)ct;
     conn_t *c = &ct->conns[idx];
@@ -59,9 +62,9 @@ void conn_release(conn_table_t *ct, int idx) {
     c->session_idx = -1;
 }
 
-/* Linear scan for an active, joined CONTROL connection with this username.
- * Used to resolve a GET's target owner/source into a live conn index, and to
- * reject a JOIN with a username already in use. */
+/* Duyệt tuyến tính tìm 1 kết nối CONTROL đang hoạt động, đã JOIN, có đúng
+ * username này. Dùng để tra ra chỉ số conn đang sống của chủ file (nguồn)
+ * trong 1 lệnh GET, và để từ chối 1 JOIN có username đã bị người khác dùng. */
 int conn_find_by_username(conn_table_t *ct, const char *name, size_t len) {
     if (len > USER_MAX_LEN) return -1;
     int limit = ct->max_conn < MAX_CONN ? ct->max_conn : MAX_CONN;
@@ -76,12 +79,12 @@ int conn_find_by_username(conn_table_t *ct, const char *name, size_t len) {
     return -1;
 }
 
-/* Builds a complete frame (header + payload) for a message the Tracker
- * itself generates (control replies like OK/ERR, or data-channel control
- * frames), computing the CRC32 over the payload, and appends it to c's send
- * queue. Rejects the frame (-1) if it would push the queue past
- * SEND_QUEUE_MAX instead of growing unbounded; the caller decides how to
- * react (e.g. close a stalled connection). */
+/* Đóng gói 1 frame hoàn chỉnh (header + payload) cho thông điệp do chính
+ * Tracker tự tạo ra (trả lời điều khiển như OK/ERR, hoặc frame điều khiển
+ * trên kênh dữ liệu), tính CRC32 trên payload, rồi đưa vào hàng đợi gửi
+ * của c. Từ chối (-1) nếu sẽ đẩy hàng đợi vượt quá SEND_QUEUE_MAX thay vì
+ * để nó phình to vô hạn; caller tự quyết định xử lý tiếp (vd đóng 1 kết
+ * nối bị nghẽn). */
 int conn_enqueue_frame(conn_t *c, uint8_t type, uint8_t flags, uint8_t rwnd,
                         uint32_t transfer_id, uint32_t chunk_id,
                         const uint8_t *payload, size_t len) {
@@ -104,19 +107,20 @@ int conn_enqueue_frame(conn_t *c, uint8_t type, uint8_t flags, uint8_t rwnd,
     return 0;
 }
 
-/* Same queue-size guard as conn_enqueue_frame, but for bytes that are
- * already a fully-formed frame (header included) read verbatim off another
- * connection -- used for relaying CHUNK/ACK/NACK/etc. between the two data
- * channels of a session without re-encoding or recomputing CRC. */
+/* Cùng kiểu kiểm tra giới hạn hàng đợi như conn_enqueue_frame, nhưng cho
+ * byte đã là 1 frame đóng gói sẵn hoàn chỉnh (kể cả header), đọc nguyên
+ * văn từ 1 kết nối khác — dùng để relay CHUNK/ACK/NACK/... giữa 2 kênh dữ
+ * liệu của 1 phiên mà không cần đóng gói lại hay tính lại CRC. */
 int conn_enqueue_raw(conn_t *c, const uint8_t *frame_bytes, size_t len) {
     if (bq_size(&c->sendq) + len > SEND_QUEUE_MAX) return -1;
     return bq_append(&c->sendq, frame_bytes, len);
 }
 
-/* See conn.h for why this exists: a single non-blocking best-effort send()
- * so a just-enqueued frame gets a chance to hit the wire immediately rather
- * than waiting for the next poll() iteration. Any bytes not sent stay queued
- * and will go out normally on the next POLLOUT. */
+/* Xem conn.h để biết lý do hàm này tồn tại: 1 lần gọi send() không chặn,
+ * cố gắng tốt nhất (best-effort), để 1 frame vừa đưa vào hàng đợi có cơ
+ * hội thực sự ra khỏi dây ngay lập tức thay vì phải chờ tới vòng poll()
+ * kế tiếp. Byte nào chưa gửi được vẫn nằm lại hàng đợi và sẽ gửi tiếp bình
+ * thường ở lần POLLOUT sau. */
 void conn_try_flush(conn_t *c) {
     if (!c->in_use || c->fd < 0) return;
     const uint8_t *data = bq_data(&c->sendq);

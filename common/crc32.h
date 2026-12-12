@@ -4,11 +4,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
-/* One-shot CRC32 over data[0..len). Empty payload yields 0. */
+/* Tính CRC32 một lần cho toàn bộ data[0..len). Payload rỗng cho kết quả 0. */
 uint32_t crc32_compute(const uint8_t *data, size_t len);
 
-/* Incremental API: crc must be seeded with crc32_init(), fed through
- * crc32_update() any number of times, and finished with crc32_final(). */
+/* API tính dần (incremental): crc phải được khởi tạo bằng crc32_init(),
+ * đưa dữ liệu vào qua crc32_update() bao nhiêu lần tuỳ ý, rồi lấy kết quả
+ * cuối bằng crc32_final(). Dùng khi dữ liệu không có sẵn 1 lần (vd đang
+ * ghi từng chunk xuống đĩa thì tính CRC luôn thay vì đọc lại cả file). */
 uint32_t crc32_init(void);
 uint32_t crc32_update(uint32_t crc, const uint8_t *data, size_t len);
 uint32_t crc32_final(uint32_t crc);

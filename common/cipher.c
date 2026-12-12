@@ -1,8 +1,12 @@
-/* common/cipher.c — see cipher.h. */
+/* common/cipher.c — xem cipher.h. */
 #include "cipher.h"
 #include "sha256.h"
 #include <string.h>
 
+/* Sinh dòng khoá (keystream) 32 byte 1 lần bằng
+ * SHA256(key || nonce), với nonce = transfer_id(4) + chunk_id(4) +
+ * block_counter(4) — mỗi khối 32 byte của buf dùng 1 giá trị counter khác
+ * nhau, nên không có 2 khối nào trong cùng 1 chunk dùng chung keystream. */
 void cipher_xor(const uint8_t *key, size_t keylen, uint32_t transfer_id,
                  uint32_t chunk_id, uint8_t *buf, size_t len) {
     uint8_t nonce[12];

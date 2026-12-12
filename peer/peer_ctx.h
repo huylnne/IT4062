@@ -1,10 +1,12 @@
-/* peer/peer_ctx.h — shared Peer context struct used by every peer module
- * (cli, link, shares, upload, download, writer, fault, main).
+/* peer/peer_ctx.h — struct context dùng chung của Peer, mọi module đều
+ * dùng chung 1 struct này (cli, link, shares, upload, download, writer,
+ * fault, main).
  *
- * NOTE (NOTES.md "peer_ctx.h"): SPEC 9.1's file table does not list this
- * header; it was added as the simplest way to share one context struct
- * across modules without a global variable (forbidden by SPEC 9.3). It
- * defines no wire format and changes no protocol behavior.
+ * GHI CHÚ (NOTES.md "peer_ctx.h"): bảng file ở SPEC 9.1 không liệt kê
+ * header này; nó được thêm vào như cách đơn giản nhất để chia sẻ 1 struct
+ * context giữa các module mà không cần biến toàn cục (bị SPEC 9.3 cấm).
+ * Header này không định nghĩa định dạng frame nào và không thay đổi hành
+ * vi giao thức.
  */
 #ifndef PEER_PEER_CTX_H
 #define PEER_PEER_CTX_H
@@ -17,7 +19,7 @@
 #include "sha256.h"
 #include "cipher.h"
 
-/* ---- Tracker link (SPEC 7.4, 7.10) ---- */
+/* ---- kênh điều khiển (link) tới Tracker (SPEC 7.4, 7.10) ---- */
 
 typedef enum {
     LINK_DISCONNECTED = 0,
@@ -33,26 +35,27 @@ typedef enum {
 
 #define PENDING_CMD_MAX 256
 
-/* One CLI command awaiting the Tracker's reply; link_ctx_t.pending is a ring
- * of these so several commands (e.g. multiple SHAREs) can be in flight at
- * once over the single control connection. */
+/* Một lệnh CLI đang chờ Tracker trả lời; link_ctx_t.pending là 1 vòng
+ * (ring) các phần tử kiểu này, để nhiều lệnh (vd nhiều SHARE liên tiếp) có
+ * thể cùng đang chờ phản hồi trên cùng 1 kết nối điều khiển duy nhất. */
 typedef struct {
     pending_cmd_kind_t kind;
     char owner[USER_MAX_LEN + 1]; int owner_len;
     char filename[NAME_MAX_LEN + 1]; int filename_len;
-    char path[4096]; /* SHARE: real path to remember locally once OK arrives */
+    char path[4096]; /* SHARE: đường dẫn thật, nhớ lại cục bộ khi nhận được OK */
     uint64_t size;
     uint8_t streams_req;
-    int list_collecting;     /* for LIST/SEARCH: still waiting for LAST_FRAME */
+    int list_collecting;     /* LIST/SEARCH: vẫn đang chờ FLAG_LAST_FRAME */
     int list_count;
     int is_search;
 } pending_cmd_t;
 
-/* Control connection to the Tracker: connection state machine, the pending
- * command ring (one entry per in-flight CLI command awaiting a reply), and
- * reconnect/backoff bookkeeping. Exactly one of these exists per peer process. */
+/* Kết nối điều khiển tới Tracker: máy trạng thái của kết nối, vòng lệnh
+ * đang chờ trả lời (mỗi phần tử ứng với 1 lệnh CLI chưa có phản hồi), và
+ * các thông tin phục vụ reconnect/backoff. Mỗi tiến trình peer chỉ có đúng
+ * 1 struct này. */
 typedef struct {
-    int fd; /* -1 when disconnected */
+    int fd; /* -1 khi đang mất kết nối */
     link_state_t state;
     char username[USER_MAX_LEN + 1]; int username_len;
     char tracker_host[256];
@@ -65,21 +68,22 @@ typedef struct {
     long last_send_ms;
     int backoff_idx;
     long reconnect_at_ms;
-    int name_taken_retry; /* 1 when waiting out NAME_TAKEN_RETRY instead of backoff */
+    int name_taken_retry; /* =1 khi đang chờ hết NAME_TAKEN_RETRY thay vì chờ backoff thường */
 
-    pending_cmd_t pending[PENDING_CMD_MAX]; /* ring buffer, head/count below */
+    pending_cmd_t pending[PENDING_CMD_MAX]; /* mảng vòng, head/count ở dưới */
     int pending_head, pending_count;
 
-    int resync_idx; /* SYNCING: next shares[] entry to (re)SHARE */
-    int ever_joined; /* becomes 1 after first successful JOIN */
+    int resync_idx; /* đang SYNCING: chỉ số phần tử shares[] tiếp theo cần (gửi lại) SHARE */
+    int ever_joined; /* chuyển thành 1 sau lần JOIN thành công đầu tiên */
 } link_ctx_t;
 
-/* ---- local shares list (SPEC 7.4) ---- */
+/* ---- danh sách file đang chia sẻ cục bộ (SPEC 7.4) ---- */
 
 #define SHARES_MAX 4096
 
-/* One locally shared file: real on-disk path plus the metadata (filename,
- * size) advertised to the Tracker. `in_use` marks free slots for reuse. */
+/* Một file đang chia sẻ cục bộ: đường dẫn thật trên đĩa, cộng metadata
+ * (tên file, kích thước) đã công bố cho Tracker. `in_use` đánh dấu ô còn
+ * trống để tái sử dụng. */
 typedef struct {
     int in_use;
     char path[4096];
@@ -87,54 +91,56 @@ typedef struct {
     uint64_t size;
 } share_entry_t;
 
-/* Fixed-capacity table of this peer's shared files (RAM only, not persisted;
- * re-advertised to the Tracker on reconnect via resync_idx above). */
+/* Bảng chứa các file đang chia sẻ của peer này, dung lượng cố định (chỉ ở
+ * RAM, không lưu ra đĩa; được công bố lại cho Tracker khi reconnect, qua
+ * resync_idx ở trên). */
 typedef struct {
     share_entry_t entries[SHARES_MAX];
     int count;
 } shares_list_t;
 
-/* ---- fault injection options (SPEC 8.3) ---- */
+/* ---- tuỳ chọn mô phỏng lỗi (fault injection), SPEC 8.3 ---- */
 
 #define FAULT_DROP_MAX 16
 
-/* CLI-configurable knobs (--fault-*) used only for testing: simulate packet
- * loss, corruption, latency, and abrupt channel loss so the retransmission/
- * NACK/REQ_RANGE logic can be exercised deterministically. */
+/* Các tuỳ chọn cấu hình qua dòng lệnh (--fault-*), chỉ dùng để test: mô
+ * phỏng mất gói, dữ liệu hỏng, độ trễ, và kênh bị đóng đột ngột, để có thể
+ * tạo ra lỗi theo ý muốn nhằm kiểm thử logic gửi lại/NACK/REQ_RANGE một
+ * cách xác định (không phụ thuộc may rủi của mạng thật). */
 typedef struct {
     uint32_t drop_chunks[FAULT_DROP_MAX]; int drop_count;
     int has_corrupt; uint32_t corrupt_chunk;
-    int fault_delay_ms;       /* sink: delay ACK/NACK/REQ_RANGE sends */
-    int fault_disk_delay_ms;  /* sink: writer thread sleeps before pwrite */
+    int fault_delay_ms;       /* bên nhận: trễ lúc gửi ACK/NACK/REQ_RANGE */
+    int fault_disk_delay_ms;  /* bên nhận: luồng ghi đĩa ngủ trước khi pwrite */
     int has_close_channel; int close_channel;
-    int fixed_window; /* PEER_FIXED_WINDOW env, 0 = unset */
+    int fixed_window; /* biến môi trường PEER_FIXED_WINDOW, 0 = không đặt */
 } fault_opts_t;
 
-/* ---- upload (source) session (SPEC 7.5) ---- */
+/* ---- phiên upload (vai trò nguồn), SPEC 7.5 ---- */
 
-#define UPLOAD_READAHEAD_MAX 16 /* SPEC 7.5: stall the read-ahead at 16 queued chunks per channel */
+#define UPLOAD_READAHEAD_MAX 16 /* SPEC 7.5: dừng đọc trước (read-ahead) khi đã xếp hàng đủ 16 chunk mỗi kênh */
 
 typedef enum { CHUNK_UNSENT = 0, CHUNK_INFLIGHT, CHUNK_ACKED } src_chunk_state_t;
 
-/* One of up to MAX_STREAMS parallel data connections carrying a slice of
- * an upload's chunks (chunk k goes out on channel k % streams). */
+/* Một trong tối đa MAX_STREAMS kết nối dữ liệu song song mang 1 phần chunk
+ * của phiên upload (chunk số k đi ra ở kênh k % streams). */
 typedef struct {
-    int fd;            /* data connection fd, -1 until connected */
-    int connecting;    /* connect() in progress */
-    int joined;        /* OK received for this channel */
+    int fd;            /* fd kết nối dữ liệu, -1 khi chưa kết nối */
+    int connecting;    /* đang trong quá trình connect() */
+    int joined;        /* đã nhận OK cho kênh này */
     int inflight;
-    uint32_t rwnd;     /* most recent window from peer, slots */
+    uint32_t rwnd;     /* cửa sổ gần nhất bên nhận báo, tính bằng số slot */
     recv_buf_t rb;
     byte_queue_t sendq;
-    /* Read-ahead queue (SPEC 7.5): up to UPLOAD_READAHEAD_MAX real chunk
-     * ids, plus room for exactly one trailing DONE_MARKER appended once
-     * reading finishes -- sized +1 so that case never overflows even when
-     * a channel's chunk count is itself an exact multiple of the cap. */
+    /* Hàng đợi đọc trước (read-ahead, SPEC 7.5): tối đa UPLOAD_READAHEAD_MAX
+     * id chunk thật, cộng thêm đúng 1 chỗ cho DONE_MARKER gắn vào cuối khi
+     * đọc xong file -- kích thước +1 để trường hợp đó không bao giờ tràn,
+     * kể cả khi số chunk của 1 kênh vừa khéo là bội số chẵn của giới hạn. */
     uint32_t pending_chunks[UPLOAD_READAHEAD_MAX + 1]; int pending_count;
 } upload_channel_t;
 
-/* One active "source" (sender) transfer: the file being read, its N data
- * channels, and per-chunk state used for retransmission/ACK tracking. */
+/* Một phiên "nguồn" (người gửi) đang hoạt động: file đang đọc, N kênh dữ
+ * liệu của nó, và trạng thái từng chunk dùng để gửi lại/theo dõi ACK. */
 typedef struct {
     int in_use;
     uint32_t tid;
@@ -147,8 +153,8 @@ typedef struct {
     char requester[USER_MAX_LEN + 1]; int requester_len;
 
     upload_channel_t ch[MAX_STREAMS];
-    uint8_t *chunk_state;     /* total_chunks entries, src_chunk_state_t */
-    long *chunk_sent_at;      /* ms */
+    uint8_t *chunk_state;     /* total_chunks phần tử, kiểu src_chunk_state_t */
+    long *chunk_sent_at;      /* mili-giây */
     uint8_t *chunk_retries;
 
     uint32_t next_read_chunk;
@@ -157,25 +163,25 @@ typedef struct {
     uint8_t final_hash[32];
     int done_sent_for[MAX_STREAMS];
 
-    /* stats */
+    /* số liệu thống kê */
     long sent_frames, resent_frames, max_inflight_seen;
     long started_ms;
 } upload_session_t;
 
-/* ---- download (sink) session (SPEC 7.6, 7.7, 7.8) ---- */
+/* ---- phiên download (vai trò nhận), SPEC 7.6, 7.7, 7.8 ---- */
 
 typedef enum { DL_MISSING = 0, DL_REQUESTED, DL_WRITING, DL_RECEIVED } sink_chunk_state_t;
 
-/* One of up to MAX_STREAMS parallel data connections receiving a slice of a
- * download's chunks; `quota` caps how many slots/chunks this channel may
- * have outstanding at once (an equal share of RWND_SLOTS). */
+/* Một trong tối đa MAX_STREAMS kết nối dữ liệu song song nhận 1 phần chunk
+ * của phiên tải; `quota` giới hạn số slot/chunk kênh này được phép có dở
+ * dang cùng lúc (chia đều từ RWND_SLOTS). */
 typedef struct {
     int fd;
     int connecting;
     int joined;
     uint32_t next_expected;
     uint32_t last_advertised;
-    int used;           /* slots in use by this channel */
+    int used;           /* số slot đang dùng bởi kênh này */
     int quota;          /* 32/N */
     int done_received;
     uint8_t done_hash[32];
@@ -183,10 +189,11 @@ typedef struct {
     byte_queue_t sendq;
 } download_channel_t;
 
-/* One active "sink" (receiver) transfer: the in-progress .part file, its N
- * data channels, per-chunk state, and the writer-thread job/result rings
- * used to hand received chunk bytes off to the disk-writer thread. At most
- * one of these is active per peer (see peer_ctx_t.download below). */
+/* Một phiên "nhận" (người tải) đang hoạt động: file .part đang ghi dở, N
+ * kênh dữ liệu của nó, trạng thái từng chunk, và các vòng job/result dùng
+ * để chuyển byte chunk nhận được cho luồng ghi đĩa (writer thread) xử lý.
+ * Mỗi peer chỉ có tối đa 1 phiên tải đang chạy (xem peer_ctx_t.download
+ * bên dưới). */
 typedef struct {
     int in_use;
     uint32_t tid;
@@ -200,76 +207,77 @@ typedef struct {
     char owner[USER_MAX_LEN + 1]; int owner_len;
 
     download_channel_t ch[MAX_STREAMS];
-    uint8_t *chunk_state;  /* sink_chunk_state_t */
+    uint8_t *chunk_state;  /* kiểu sink_chunk_state_t */
     uint32_t received_count;
 
-    /* writer thread coordination */
+    /* phối hợp với luồng ghi đĩa (writer thread) */
     pthread_t writer_thread;
     int writer_started;
     pthread_mutex_t job_mu;
     pthread_cond_t job_cv;
     int job_quit;
-    /* simple fixed-size ring for jobs (write requests) and results */
+    /* vòng (ring) cố định kích thước đơn giản cho job (yêu cầu ghi) và kết quả */
     struct { uint32_t chunk; uint32_t len; uint8_t buf[CHUNK_SIZE]; int used; } *slots;
-    int slots_count; /* RWND_SLOTS, static allocation */
-    /* job queue: indices into slots[] awaiting pwrite */
+    int slots_count; /* = RWND_SLOTS, cấp phát tĩnh */
+    /* hàng đợi job: chỉ số vào slots[] đang chờ pwrite */
     int job_q[RWND_SLOTS]; int job_head, job_count;
-    /* result queue, protected by job_mu too */
+    /* hàng đợi kết quả, cũng được bảo vệ bởi job_mu */
     struct { uint32_t chunk; int slot; int ok; } result_q[RWND_SLOTS];
     int result_head, result_count;
     int wake_pipe[2];
 
     int had_io_error;
-    /* A data channel failing and the control link dying are both
-     * consequences of "the Tracker died", and can be noticed in either
-     * order; give a short grace window for the control link's own
-     * TRACKER_LOST handling to win that race before reporting the data
-     * channel's own failure as CHANNEL_LOST (see peer/download.c). */
+    /* 1 kênh dữ liệu bị lỗi và kênh điều khiển bị mất đều có thể là hệ quả
+     * của "Tracker đã chết", và có thể được phát hiện theo thứ tự bất kỳ;
+     * cho 1 khoảng ân hạn ngắn để việc xử lý TRACKER_LOST của kênh điều
+     * khiển có cơ hội thắng cuộc đua này trước khi báo lỗi của kênh dữ
+     * liệu thành CHANNEL_LOST (xem peer/download.c). */
     int channel_lost_pending;
     long channel_lost_grace_until_ms;
-    /* --fault-delay (SPEC 8.3): ACK/NACK/REQ_RANGE sends are deferred here
-     * instead of going straight to a channel's sendq. */
+    /* --fault-delay (SPEC 8.3): việc gửi ACK/NACK/REQ_RANGE bị hoãn lại ở
+     * đây thay vì đưa thẳng vào sendq của kênh. */
     struct {
         int channel; uint8_t type, flags, rwnd; uint32_t cid;
         uint8_t payload[16]; size_t len; long release_at_ms;
     } delayed[256];
     int delayed_count;
 
-    /* stats */
+    /* số liệu thống kê */
     long nack_count, req_range_count, dup_count;
     int rwnd_min; int max_used_slots_seen;
     long started_ms, last_progress_print_ms;
     long bytes_for_rate; long last_rate_ms; long last_rate_bytes;
 } download_session_t;
 
-/* ---- overall peer context ---- */
+/* ---- context tổng của peer ---- */
 
-/* Top-level state for one running peer process; a single static instance
- * lives in main.c and is threaded through every module as `ctx`. */
+/* Trạng thái cấp cao nhất của 1 tiến trình peer đang chạy; có đúng 1 thực
+ * thể static trong main.c, được truyền xuyên suốt mọi module dưới tên `ctx`. */
 typedef struct {
     link_ctx_t link;
     shares_list_t shares;
     fault_opts_t fault;
 
     char dl_dir[4096];
-    uint8_t requested_streams; /* --streams, 0 = default */
+    uint8_t requested_streams; /* --streams, 0 = mặc định */
     int exit_when_idle;
     int stdin_eof;
 
-    /* --key (optional): pre-shared key for DATA-channel CHUNK payload
-     * confidentiality (see common/cipher.h). data_key_len == 0 means no
-     * key was given, so upload.c/download.c skip encryption entirely and
-     * behave exactly as before (plaintext, the default). Both the sending
-     * and receiving peer must be started with the same --key or every
-     * chunk will fail its CRC32 check and the transfer will stall/abort. */
+    /* --key (tuỳ chọn): khoá dùng chung trước (pre-shared key) để mã hoá
+     * payload CHUNK trên kênh dữ liệu (xem common/cipher.h). data_key_len
+     * == 0 nghĩa là không có khoá nào được truyền vào, nên upload.c/
+     * download.c bỏ qua hoàn toàn việc mã hoá và hoạt động y hệt như
+     * trước (plaintext, mặc định). Cả 2 bên gửi và nhận đều phải cùng
+     * chạy với đúng 1 --key giống nhau, nếu không mọi chunk sẽ sai CRC32
+     * và phiên truyền sẽ đứng/huỷ. */
     uint8_t data_key[DATA_KEY_MAX_LEN];
     size_t data_key_len;
 
     upload_session_t uploads[SESSIONS_PER_SOURCE];
-    download_session_t download; /* at most 1 active */
+    download_session_t download; /* tối đa 1 phiên đang chạy */
     int download_active;
 
-    int internal_error; /* set to request exit(2) */
+    int internal_error; /* đặt =1 để xin thoát với exit(2) */
 } peer_ctx_t;
 
 #endif

@@ -1,16 +1,17 @@
-/* peer/shares.h — local shared-file list (SPEC 7.4). RAM only. */
+/* peer/shares.h — danh sách file đang chia sẻ của chính peer này (SPEC 7.4).
+ * Chỉ lưu trong RAM, không ghi ra đĩa. */
 #ifndef PEER_SHARES_H
 #define PEER_SHARES_H
 #include "peer_ctx.h"
 
 void shares_init(shares_list_t *sl);
-/* Adds (path, filename, size). Returns 0 on success, -1 if list is full
- * or filename already present. */
+/* Thêm (path, filename, size). Trả về 0 nếu thành công, -1 nếu danh sách
+ * đầy hoặc filename đã tồn tại. */
 int shares_add(shares_list_t *sl, const char *path, const char *filename,
                size_t filename_len, uint64_t size);
-/* Removes by filename. Returns 1 if removed, 0 if not found. */
+/* Xoá theo filename. Trả về 1 nếu xoá được, 0 nếu không tìm thấy. */
 int shares_remove(shares_list_t *sl, const char *filename, size_t filename_len);
-/* Finds by filename. Returns pointer or NULL. */
+/* Tìm theo filename. Trả về con trỏ tới entry, hoặc NULL nếu không có. */
 share_entry_t *shares_find(shares_list_t *sl, const char *filename, size_t filename_len);
 
 #endif

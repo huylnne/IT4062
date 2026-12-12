@@ -1,5 +1,6 @@
-/* tracker/session.h — transfer sessions: open (GET), DATA_JOIN pairing,
- * data relay, backpressure, cancel/abort/close (SPEC 7.2, 7.3).
+/* tracker/session.h — phiên truyền file: mở phiên (GET), ghép cặp
+ * DATA_JOIN, chuyển tiếp dữ liệu, backpressure, huỷ/abort/đóng
+ * (SPEC 7.2, 7.3).
  */
 #ifndef TRACKER_SESSION_H
 #define TRACKER_SESSION_H
@@ -16,8 +17,8 @@ typedef struct {
     uint32_t transfer_id;
     session_state_t state;
 
-    int conn_a;      /* CONTROL conn index of downloader */
-    int conn_b;      /* CONTROL conn index of source */
+    int conn_a;      /* chỉ số conn CONTROL của người tải */
+    int conn_b;      /* chỉ số conn CONTROL của nguồn */
     char requester[USER_MAX_LEN + 1];
     int requester_len;
     char owner[USER_MAX_LEN + 1];
@@ -29,19 +30,20 @@ typedef struct {
     int streams; /* N */
     uint32_t token_a, token_b;
 
-    int data_a[MAX_STREAMS]; /* conn index, -1 if not yet joined */
+    int data_a[MAX_STREAMS]; /* chỉ số conn, -1 nếu chưa join */
     int data_b[MAX_STREAMS];
     int channels_matched;
 
     long created_at_ms;
     long last_relay_ms;
 
-    /* Grace period after a data conn closes gracefully (SPEC 7.6 step 4
-     * closes data channels right after sending the final OK/ERR on the
-     * control channel -- that control message can race the data channels'
-     * own EOF across separate TCP connections). Give the control message
-     * a short window to arrive and close the session normally before
-     * escalating to CHANNEL_LOST. */
+    /* Khoảng ân hạn sau khi 1 kết nối data đóng "đàng hoàng" (theo SPEC 7.6
+     * bước 4, người tải đóng kênh dữ liệu ngay sau khi gửi OK/ERR cuối
+     * cùng trên kênh điều khiển — thông điệp điều khiển đó có thể đến
+     * trước hoặc sau EOF của kênh dữ liệu một chút, vì đi trên 2 kết nối
+     * TCP tách biệt). Cho thông điệp điều khiển 1 khoảng thời gian ngắn để
+     * tới nơi và đóng phiên bình thường, trước khi vội kết luận là
+     * CHANNEL_LOST. */
     int data_closed_pending;
     long data_closed_grace_until_ms;
 } session_t;
@@ -51,23 +53,26 @@ typedef struct {
     uint32_t next_transfer_id;
 } session_table_t;
 
-/* Zeroes the table, seeds next_transfer_id to 1 (0 is reserved as "no
- * session"), and marks every data_a/data_b slot as unjoined (-1). */
+/* Xoá trắng bảng, khởi tạo next_transfer_id = 1 (0 dành riêng cho nghĩa
+ * "không có phiên nào"), và đánh dấu mọi ô data_a/data_b là chưa join (-1). */
 void session_table_init(session_table_t *st);
 
-/* Counts ACTIVE+OPENING sessions where conn_b == source_conn (SESSIONS_PER_SOURCE). */
+/* Đếm số phiên ACTIVE+OPENING mà conn_b == source_conn (dùng để kiểm tra
+ * giới hạn SESSIONS_PER_SOURCE). */
 int session_count_for_source(session_table_t *st, int source_conn);
 
-/* Returns 1 if conn_idx (as A) has any OPENING/ACTIVE session (BUSY_DOWNLOAD check). */
+/* Trả 1 nếu conn_idx (với vai trò A) đang có bất kỳ phiên OPENING/ACTIVE
+ * nào (kiểm tra cho lỗi BUSY_DOWNLOAD). */
 int session_downloader_busy(session_table_t *st, int conn_idx);
 
-/* Allocates a new OPENING session. Returns its index, or -1 if full. */
+/* Cấp 1 phiên mới ở trạng thái OPENING. Trả về chỉ số phiên, hoặc -1 nếu
+ * bảng đã đầy. */
 int session_alloc(session_table_t *st, long now_ms);
 
-/* Finds a session by transfer_id. Returns index, or -1. */
+/* Tìm 1 phiên theo transfer_id. Trả về chỉ số, hoặc -1. */
 int session_find(session_table_t *st, uint32_t tid);
 
-/* Releases the session slot (does not touch conns). */
+/* Giải phóng slot phiên (không đụng tới các conn liên quan). */
 void session_release(session_table_t *st, int idx);
 
 #endif

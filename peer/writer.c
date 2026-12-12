@@ -1,7 +1,7 @@
-/* peer/writer.c — see writer.h. One writer thread per download session;
- * it only ever calls pwrite(). All cross-thread state is the job/result
- * rings below, guarded by job_mu, plus a self-pipe to wake poll().
- */
+/* peer/writer.c — xem writer.h. Mỗi phiên tải có đúng 1 luồng ghi đĩa; nó
+ * chỉ làm duy nhất 1 việc là gọi pwrite(). Mọi trạng thái dùng chung giữa 2
+ * luồng là 2 vòng (ring) job/result bên dưới, được bảo vệ bởi job_mu, cộng
+ * 1 "self-pipe" (wake_pipe) để đánh thức poll() ở luồng chính. */
 #include "writer.h"
 #include <pthread.h>
 #include <stdlib.h>
@@ -16,12 +16,12 @@ typedef struct {
     int disk_delay_ms;
 } writer_arg_t;
 
-/* Writer thread body: waits on job_cv for jobs, pwrite()s each one's slot
- * data to the right file offset (chunk * CHUNK_SIZE), optionally sleeping
- * first to simulate slow disk I/O (--fault-disk-delay, SPEC 8.3), then
- * posts the outcome to result_q and pings wake_pipe so the main thread's
- * poll() notices without busy-waiting. Exits once job_quit is set and the
- * job queue has drained. */
+/* Thân luồng ghi đĩa: chờ job_cv báo có việc, với mỗi việc thì pwrite() dữ
+ * liệu trong slot ra đúng offset trong file (chunk * CHUNK_SIZE), có thể
+ * ngủ trước 1 chút để mô phỏng đĩa chậm (--fault-disk-delay, SPEC 8.3),
+ * rồi đưa kết quả vào result_q và ghi 1 byte vào wake_pipe để poll() ở
+ * luồng chính nhận ra có kết quả mới mà không cần bận rộn chờ (busy-wait).
+ * Luồng thoát khi job_quit được bật và hàng đợi job đã rỗng hẳn. */
 static void *writer_main(void *argp) {
     writer_arg_t *arg = (writer_arg_t *)argp;
     download_session_t *s = arg->s;
@@ -68,6 +68,11 @@ static void *writer_main(void *argp) {
     return NULL;
 }
 
+/* Dựng toàn bộ hạ tầng cho luồng ghi đĩa của phiên s: self-pipe (wake_pipe)
+ * để báo thức luồng chính, mutex + condition variable cho 2 vòng job/result,
+ * rồi tạo luồng (pthread_create) chạy writer_main. Mọi bước có thể lỗi
+ * (pipe/mutex/cond/thread) đều dọn dẹp đúng thứ tự ngược lại trước khi trả
+ * về -1, tránh rò rỉ tài nguyên nếu lỡ lỗi giữa chừng. */
 int writer_start(download_session_t *s, const fault_opts_t *fault) {
     if (pipe(s->wake_pipe) != 0) return -1;
     set_nonblocking(s->wake_pipe[0]);
@@ -93,6 +98,10 @@ int writer_start(download_session_t *s, const fault_opts_t *fault) {
     return 0;
 }
 
+/* Báo cho luồng ghi đĩa dừng lại (đặt job_quit, đánh thức nó bằng
+ * pthread_cond_broadcast phòng khi nó đang ngủ chờ việc), join để chắc nó
+ * đã thoát hẳn rồi mới huỷ mutex/cond và đóng wake_pipe. An toàn khi gọi dù
+ * writer_start từng thất bại giữa chừng, nhờ kiểm tra writer_started trước. */
 void writer_stop(download_session_t *s) {
     if (!s->writer_started) return;
     pthread_mutex_lock(&s->job_mu);
@@ -107,10 +116,10 @@ void writer_stop(download_session_t *s) {
     s->writer_started = 0;
 }
 
-/* Pushes slot onto the job ring (tail = job_head + job_count, mod
- * RWND_SLOTS) and wakes the writer thread. Caller (main thread) guarantees
- * the ring never overflows since slots_count == RWND_SLOTS caps how many
- * chunks can be in flight at once. */
+/* Đẩy slot vào cuối vòng job (vị trí tail = job_head + job_count, mod
+ * RWND_SLOTS) rồi đánh thức luồng ghi đĩa. Nơi gọi (luồng chính) đảm bảo
+ * vòng này không bao giờ tràn, vì slots_count == RWND_SLOTS đã giới hạn số
+ * chunk có thể "đang bay" (chưa ghi xong) cùng lúc. */
 void writer_submit(download_session_t *s, int slot) {
     pthread_mutex_lock(&s->job_mu);
     int idx = (s->job_head + s->job_count) % RWND_SLOTS;
@@ -120,10 +129,10 @@ void writer_submit(download_session_t *s, int slot) {
     pthread_mutex_unlock(&s->job_mu);
 }
 
-/* Main thread: pops every pending write result off result_q (non-blocking,
- * returns once empty), frees each slot and decrements the owning channel's
- * `used` count, and updates chunk_state to DL_RECEIVED on success or sets
- * had_io_error on a failed pwrite. */
+/* Gọi từ luồng chính: lấy hết mọi kết quả ghi đang chờ trong result_q
+ * (không chặn, dừng ngay khi rỗng), giải phóng từng slot và giảm `used`
+ * của kênh tương ứng, cập nhật chunk_state thành DL_RECEIVED nếu ghi thành
+ * công, hoặc đặt had_io_error nếu pwrite lỗi. */
 void writer_drain_results(download_session_t *s) {
     for (;;) {
         pthread_mutex_lock(&s->job_mu);
@@ -148,6 +157,8 @@ void writer_drain_results(download_session_t *s) {
     }
 }
 
+/* Đúng nếu đã từng có lần pwrite thất bại ở phiên này (nơi gọi dùng để
+ * quyết định huỷ phiên với lỗi FILE_IO). */
 int writer_had_io_error(download_session_t *s) {
     return s->had_io_error;
 }

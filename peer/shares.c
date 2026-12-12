@@ -1,15 +1,15 @@
-/* peer/shares.c — see shares.h. */
+/* peer/shares.c — xem shares.h. */
 #include "shares.h"
 #include <stdio.h>
 #include <string.h>
 
-/* Zeroes the table; all entries start as not-in-use. */
+/* Xoá trắng bảng; mọi entry bắt đầu ở trạng thái chưa dùng (in_use = 0). */
 void shares_init(shares_list_t *sl) {
     memset(sl, 0, sizeof *sl);
 }
 
-/* Linear scan over the fixed-size table for an in-use entry whose filename
- * matches exactly (length + bytes, not NUL-terminated comparison). */
+/* Duyệt tuần tự bảng kích thước cố định, tìm entry đang dùng có filename
+ * khớp chính xác (so theo độ dài + byte, không phải so chuỗi NUL-terminated). */
 share_entry_t *shares_find(shares_list_t *sl, const char *filename, size_t filename_len) {
     for (int i = 0; i < SHARES_MAX; i++) {
         if (sl->entries[i].in_use &&
@@ -21,9 +21,9 @@ share_entry_t *shares_find(shares_list_t *sl, const char *filename, size_t filen
     return NULL;
 }
 
-/* Rejects duplicate filenames outright (one shared file per name); otherwise
- * finds the first free slot (not necessarily sequential after removals) and
- * fills it in. */
+/* Từ chối thẳng nếu filename đã tồn tại (mỗi tên chỉ được chia sẻ 1 lần);
+ * ngược lại tìm slot trống đầu tiên (không nhất thiết tuần tự sau khi đã có
+ * lần xoá) rồi điền dữ liệu vào. */
 int shares_add(shares_list_t *sl, const char *path, const char *filename,
                size_t filename_len, uint64_t size) {
     if (shares_find(sl, filename, filename_len)) return -1;
@@ -43,8 +43,8 @@ int shares_add(shares_list_t *sl, const char *path, const char *filename,
     return -1;
 }
 
-/* Marks the matching entry free (does not touch the underlying file on
- * disk); the slot becomes available for reuse by a later shares_add. */
+/* Đánh dấu entry khớp là trống (không đụng tới file thật trên đĩa); slot
+ * này sẽ được shares_add tái sử dụng ở lần gọi sau. */
 int shares_remove(shares_list_t *sl, const char *filename, size_t filename_len) {
     share_entry_t *e = shares_find(sl, filename, filename_len);
     if (!e) return 0;

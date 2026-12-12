@@ -1,6 +1,6 @@
-/* peer/download.c — sink (download) session: SPEC 7.6 (slots, writer
- * thread hookup, ACK/NACK/REQ_RANGE, finalization), 7.7 (missing-chunk
- * detection), 7.8 (cancel / failure paths).
+/* peer/download.c — phiên tải file (vai trò nhận): SPEC 7.6 (slot, nối với
+ * luồng ghi đĩa, ACK/NACK/REQ_RANGE, hoàn tất), 7.7 (phát hiện chunk
+ * thiếu), 7.8 (huỷ / các đường xử lý thất bại).
  */
 #include "download.h"
 #include "writer.h"
@@ -23,16 +23,16 @@
 #include <arpa/inet.h>
 #include <netdb.h>
 
-/* Creates dir if it doesn't already exist; used to ensure the download
- * directory exists before creating the .part file. Ignores errors other
- * than "already exists" -- the subsequent open() will fail loudly anyway. */
+/* Tạo thư mục nếu chưa có; dùng để đảm bảo thư mục tải về tồn tại trước khi
+ * tạo file .part. Bỏ qua mọi lỗi khác ngoài "đã tồn tại sẵn" — open() ngay
+ * sau đó sẽ tự báo lỗi rõ ràng nếu vẫn còn vấn đề gì khác. */
 static void mkdir_if_missing(const char *dir) {
     struct stat st;
     if (stat(dir, &st) == 0) return;
     mkdir(dir, 0755);
 }
 
-/* Resets download state at peer startup. */
+/* Đặt lại trạng thái download lúc peer khởi động. */
 void download_init(peer_ctx_t *ctx) {
     memset(&ctx->download, 0, sizeof ctx->download);
     ctx->download_active = 0;
@@ -44,18 +44,17 @@ int download_can_start(peer_ctx_t *ctx) {
 
 int download_is_active(peer_ctx_t *ctx) { return ctx->download_active; }
 
-/* True iff there is an active download session and it matches tid; used by
- * link.c to route an incoming control-channel frame (OK/ERR/SOURCE_GONE) to
- * the download module rather than the upload module. */
+/* Đúng nếu đang có 1 phiên download hoạt động và nó khớp tid; link.c dùng
+ * hàm này để định tuyến 1 frame trên kênh điều khiển (OK/ERR/SOURCE_GONE)
+ * tới module download thay vì module upload. */
 int download_owns_tid(peer_ctx_t *ctx, uint32_t tid) {
     return ctx->download_active && ctx->download.tid == tid;
 }
 
-/* Opens a non-blocking TCP connection to the Tracker's data port for one
- * download channel/stream. Accepts either a dotted IPv4 address or a
- * hostname (resolved via gethostbyname). Returns the socket fd (possibly
- * still completing asynchronously, i.e. connect() returned EINPROGRESS) or
- * -1 on failure. */
+/* Mở 1 kết nối TCP non-blocking tới cổng data của Tracker cho 1 kênh/stream
+ * tải. Nhận cả địa chỉ IPv4 dạng chấm lẫn hostname (phân giải qua
+ * gethostbyname). Trả về fd socket (có thể vẫn đang kết nối dở, tức
+ * connect() trả về EINPROGRESS) hoặc -1 nếu thất bại. */
 static int connect_data(const char *host, int port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -75,10 +74,10 @@ static int connect_data(const char *host, int port) {
     return -1;
 }
 
-/* Builds a frame header for one data channel and appends header+payload to
- * its outgoing byte queue (sendq); the actual socket write happens later in
- * service_channel_writable. Computes the CRC32 over the payload here so
- * every call site doesn't have to. */
+/* Dựng header frame cho 1 kênh dữ liệu rồi nối header+payload vào hàng đợi
+ * byte gửi đi (sendq); việc ghi socket thật sự diễn ra sau, trong
+ * service_channel_writable. Tính CRC32 trên payload ngay tại đây để mọi nơi
+ * gọi hàm không phải tự tính lại. */
 static void enqueue_ch_frame(download_channel_t *ch, uint8_t type, uint8_t flags,
                              uint8_t rwnd, uint32_t tid, uint32_t cid,
                              const uint8_t *payload, size_t len) {
@@ -92,8 +91,8 @@ static void enqueue_ch_frame(download_channel_t *ch, uint8_t type, uint8_t flags
     if (len) bq_append(&ch->sendq, payload, len);
 }
 
-/* ACK/NACK/REQ_RANGE go through here so --fault-delay (SPEC 8.3) can hold
- * them back; DATA_JOIN does not use this (it must go out immediately). */
+/* ACK/NACK/REQ_RANGE đều đi qua hàm này để --fault-delay (SPEC 8.3) có thể
+ * giữ chúng lại một lúc; DATA_JOIN không qua đây (phải gửi đi ngay lập tức). */
 static void send_ctrl_frame(peer_ctx_t *ctx, download_session_t *s, int c,
                              uint8_t type, uint8_t flags, uint8_t rwnd,
                              uint32_t cid, const uint8_t *payload, size_t len) {
@@ -114,7 +113,7 @@ static void send_ctrl_frame(peer_ctx_t *ctx, download_session_t *s, int c,
     enqueue_ch_frame(&s->ch[c], type, flags, rwnd, s->tid, cid, payload, len);
 }
 
-/* Releases any delayed ACK/NACK/REQ_RANGE frames whose hold time is up. */
+/* Thả ra những frame ACK/NACK/REQ_RANGE đang bị giữ mà đã hết thời gian giữ. */
 static void flush_delayed_frames(download_session_t *s, long now) {
     int i = 0;
     while (i < s->delayed_count) {
@@ -132,20 +131,20 @@ static void flush_delayed_frames(download_session_t *s, long now) {
     }
 }
 
-/* Per-channel receive-window quota: total slot budget (RWND_SLOTS) is
- * split evenly across the streams of this download. */
+/* Hạn mức cửa sổ nhận cho mỗi kênh: tổng ngân sách slot (RWND_SLOTS) được
+ * chia đều cho số stream của phiên tải này. */
 static int quota_for(download_session_t *s) { return RWND_SLOTS / s->streams; }
 
-/* Shuts down an active download session: flushes any last control-channel
- * frame, stops the writer thread, closes all data-channel sockets and the
- * output file, frees per-session buffers, and clears download_active so a
- * new "get" can start. If delete_part is set the partial .part file is
- * removed (failure/cancel paths); on success the caller has already
- * renamed/linked it to its final name before calling teardown. */
+/* Đóng 1 phiên download đang hoạt động: xả nốt frame cuối trên kênh điều
+ * khiển, dừng luồng ghi đĩa, đóng mọi socket kênh dữ liệu và file đích,
+ * giải phóng các buffer của phiên, rồi xoá cờ download_active để lệnh
+ * "get" mới có thể bắt đầu. Nếu delete_part được bật thì file .part dở
+ * dang bị xoá (đường thất bại/huỷ); khi thành công, nơi gọi đã tự
+ * đổi tên/hard-link nó sang tên cuối cùng trước khi gọi teardown. */
 static void teardown(peer_ctx_t *ctx, int delete_part) {
     download_session_t *s = &ctx->download;
-    /* Best-effort: give a just-queued OK/ERR a head start over the data
-     * channels' EOF, see link_flush_blocking's doc comment. */
+    /* Cố gắng hết sức: cho OK/ERR vừa đưa vào hàng đợi cơ hội gửi đi trước
+     * khi các kênh dữ liệu bị đóng (EOF), xem comment của link_flush_blocking. */
     link_flush_blocking(ctx, 200);
     if (s->writer_started) {
         writer_stop(s);
@@ -162,9 +161,9 @@ static void teardown(peer_ctx_t *ctx, int delete_part) {
     ctx->download_active = 0;
 }
 
-/* Prints the final STATS line (chunk counts, NACK/REQ_RANGE/dup counters,
- * min advertised RWND, peak slots in use) for diagnostics; emitted on every
- * terminal outcome (success, failure, cancel). */
+/* In dòng STATS cuối cùng (số chunk, bộ đếm NACK/REQ_RANGE/dup, RWND nhỏ
+ * nhất từng báo, số slot dùng nhiều nhất cùng lúc) để tiện debug; luôn in ở
+ * mọi kết cục cuối (thành công, thất bại, huỷ). */
 static void print_stats(download_session_t *s) {
     int max_used = s->max_used_slots_seen;
     printf("STATS role=sink tid=%u chunks=%u nack=%ld req_range=%ld dup=%ld rwnd_min=%d max_used_slots=%d\n",
@@ -172,8 +171,8 @@ static void print_stats(download_session_t *s) {
            s->rwnd_min, max_used);
 }
 
-/* Common terminal-failure path: prints stats + a FAILED line with the given
- * reason string, then tears the session down and deletes the partial file. */
+/* Đường xử lý thất bại dùng chung: in stats + dòng FAILED kèm lý do, rồi
+ * dọn phiên và xoá file dở dang. */
 static void fail_download(peer_ctx_t *ctx, const char *reason) {
     download_session_t *s = &ctx->download;
     char namebuf[NAME_MAX_LEN + 1];
@@ -183,11 +182,11 @@ static void fail_download(peer_ctx_t *ctx, const char *reason) {
     teardown(ctx, 1);
 }
 
-/* A data channel just failed. Don't report CHANNEL_LOST immediately: give
- * the control link a brief window to notice "the Tracker is gone" on its
- * own and report TRACKER_LOST instead, since both are the same underlying
- * event when the whole Tracker process dies, and SPEC 10.3 expects
- * TRACKER_LOST to win that race. See peer_ctx.h's doc comment. */
+/* 1 kênh dữ liệu vừa gặp sự cố. Không vội báo CHANNEL_LOST ngay: cho kênh
+ * điều khiển 1 khoảng ngắn để tự nhận ra "Tracker đã chết" và báo
+ * TRACKER_LOST thay vào đó — vì cả 2 thực chất là cùng 1 sự kiện khi cả
+ * tiến trình Tracker chết, và SPEC 10.3 yêu cầu TRACKER_LOST phải thắng
+ * trong cuộc đua đó. Xem thêm comment ở peer_ctx.h. */
 static void request_channel_lost(peer_ctx_t *ctx) {
     download_session_t *s = &ctx->download;
     if (s->channel_lost_pending) return;
@@ -195,15 +194,15 @@ static void request_channel_lost(peer_ctx_t *ctx) {
     s->channel_lost_grace_until_ms = now_ms() + 200;
 }
 
-/* Called when the Tracker replies GET_OK to a pending "get" command: this
- * is where the actual download session is created. Re-validates size/
- * total_chunks/streams against protocol invariants (defense in depth -- the
- * Tracker should already guarantee these), creates/truncates the .part
- * file to the final size (so later chunk writes are pwrite-at-offset with
- * no file-size races), allocates per-chunk state and the receive-window
- * slot pool, opens one TCP data connection per stream (connect_data, may
- * still be in progress), and starts the async writer thread (writer.c)
- * that persists completed chunks to disk off the main poll loop. */
+/* Gọi khi Tracker trả GET_OK cho lệnh "get" đang chờ: đây là nơi phiên
+ * download thật sự được tạo ra. Kiểm tra lại size/total_chunks/streams có
+ * khớp bất biến của giao thức không (phòng vệ nhiều lớp — lẽ ra Tracker đã
+ * đảm bảo đúng rồi), tạo/cắt file .part về đúng kích thước cuối cùng (để
+ * sau này mỗi lần ghi chunk chỉ là pwrite theo offset, không lo đua kích
+ * thước file), cấp phát mảng trạng thái từng chunk và bể slot cửa sổ nhận,
+ * mở 1 kết nối TCP dữ liệu cho mỗi stream (connect_data, có thể vẫn đang
+ * kết nối dở), rồi khởi động luồng ghi đĩa bất đồng bộ (writer.c) để ghi
+ * các chunk hoàn tất xuống đĩa mà không chặn vòng lặp poll() chính. */
 void download_on_get_ok(peer_ctx_t *ctx, uint32_t tid, const char *owner, size_t owner_len,
                          const char *filename, size_t filename_len, uint64_t size,
                          uint32_t total_chunks, uint8_t streams, uint32_t token) {
@@ -265,22 +264,22 @@ void download_on_get_ok(peer_ctx_t *ctx, uint32_t tid, const char *owner, size_t
            tid, (int)filename_len, filename, (unsigned long long)size, total_chunks, streams);
 }
 
-/* Tracker reported the upload source peer disconnected mid-transfer; abort
- * the download (only if it's the session this tid refers to). */
+/* Tracker báo peer nguồn mất kết nối giữa chừng; huỷ phiên tải (chỉ khi
+ * đúng là phiên ứng với tid này). */
 void download_on_source_gone(peer_ctx_t *ctx, uint32_t tid) {
     if (!download_owns_tid(ctx, tid)) return;
     fail_download(ctx, "SOURCE_GONE");
 }
 
-/* Tracker (or source peer, relayed) sent a control-channel ERR for this
- * download's transfer id; map the error code to its name and fail. */
+/* Tracker (hoặc peer nguồn, được chuyển tiếp qua) gửi ERR trên kênh điều
+ * khiển ứng với transfer id của phiên tải này; dịch mã lỗi ra tên rồi huỷ. */
 void download_on_err(peer_ctx_t *ctx, uint32_t tid, uint16_t code) {
     if (!download_owns_tid(ctx, tid)) return;
     fail_download(ctx, err_code_name(code));
 }
 
-/* User-initiated "cancel": notifies the Tracker/source via a CANCEL control
- * frame, prints stats + CANCELLED, and tears the session down. */
+/* Lệnh "cancel" do người dùng gõ: báo cho Tracker/nguồn bằng 1 frame điều
+ * khiển CANCEL, in stats + CANCELLED, rồi dọn phiên. */
 void download_cancel(peer_ctx_t *ctx) {
     if (!ctx->download_active) return;
     download_session_t *s = &ctx->download;
@@ -293,23 +292,23 @@ void download_cancel(peer_ctx_t *ctx) {
     teardown(ctx, 1);
 }
 
-/* Called by link.c when the control connection to the Tracker is lost;
- * any in-progress download cannot be completed (no way to get GET_OK/OK/
- * ERR acknowledged or new sessions authorized), so fail it. */
+/* link.c gọi hàm này khi kết nối điều khiển tới Tracker mất; mọi phiên tải
+ * đang dở không thể hoàn tất được nữa (không còn cách nào nhận GET_OK/OK/
+ * ERR hay xin phép mở phiên mới), nên phải huỷ. */
 void download_on_tracker_lost(peer_ctx_t *ctx) {
     if (!ctx->download_active) return;
     fail_download(ctx, "TRACKER_LOST");
 }
 
-/* Scans channel c's chunk_state for runs of still-DL_MISSING chunks between
- * its previous next_expected cursor and the just-received chunk k, and
- * fires a MSG_REQ_RANGE for each contiguous run so the source retransmits
- * them proactively (SPEC 7.7) rather than waiting for a timeout. This is
- * the peer-side loss-recovery mechanism: because chunks on one channel are
- * interleaved with stride == streams, "missing" here means an earlier
- * chunk on this same channel never arrived before a later one did. Marks
- * requested chunks DL_REQUESTED so they aren't re-requested on the next
- * call, and advances next_expected past k. */
+/* Quét chunk_state của kênh c tìm các đoạn chunk liên tục còn DL_MISSING,
+ * nằm giữa vị trí next_expected cũ và chunk k vừa nhận được, rồi gửi 1
+ * MSG_REQ_RANGE cho mỗi đoạn liên tục như vậy để nguồn chủ động gửi lại
+ * (SPEC 7.7) thay vì phải đợi hết giờ (timeout). Đây chính là cơ chế khôi
+ * phục mất gói ở phía peer: vì các chunk trên 1 kênh được đan xen theo
+ * bước nhảy = streams, "thiếu" ở đây nghĩa là 1 chunk sớm hơn trên cùng
+ * kênh chưa tới trước khi 1 chunk muộn hơn đã tới. Đánh dấu các chunk vừa
+ * xin là DL_REQUESTED để lần gọi sau không xin lại, và đẩy next_expected
+ * vượt qua k. */
 static void missing_detect(peer_ctx_t *ctx, download_session_t *s, int c, uint32_t k) {
     download_channel_t *ch = &s->ch[c];
     if (k < ch->next_expected) return;
@@ -340,16 +339,15 @@ static void missing_detect(peer_ctx_t *ctx, download_session_t *s, int c, uint32
     ch->next_expected = k + (uint32_t)s->streams;
 }
 
-/* All chunks received and all channels reported MSG_DONE: verifies file
- * integrity by re-reading the completed .part file and comparing its
- * SHA-256 against the hash the source sent in DONE (ch[0].done_hash; all
- * channels' DONE hashes are checked equal to each other in
- * handle_channel_frame before this runs). On mismatch or I/O error, reports
- * ERR_HASH_MISMATCH back to the source and fails the download. On success,
- * atomically publishes the file under a non-overwriting final name (hard
- * link + unlink of the .part, retrying with a numeric suffix on collision,
- * SPEC 7.6), acks MSG_OK to the source, and prints the DOWNLOADED summary
- * line with the verified hash. */
+/* Đã nhận đủ mọi chunk và mọi kênh đều đã báo MSG_DONE: kiểm tra tính toàn
+ * vẹn file bằng cách đọc lại file .part đã hoàn tất và so SHA-256 của nó
+ * với hash nguồn gửi kèm DONE (ch[0].done_hash; hash DONE của mọi kênh đã
+ * được kiểm tra khớp nhau trong handle_channel_frame trước khi chạy tới
+ * đây). Nếu sai lệch hoặc lỗi đọc file, báo ERR_HASH_MISMATCH ngược lại cho
+ * nguồn và huỷ phiên. Nếu đúng, công bố file dưới 1 tên cuối cùng không ghi
+ * đè file khác (hard link rồi unlink file .part, thử lại với hậu tố số nếu
+ * trùng tên, SPEC 7.6), báo MSG_OK cho nguồn, và in dòng tóm tắt DOWNLOADED
+ * kèm hash đã xác minh. */
 static void finalize_success(peer_ctx_t *ctx) {
     download_session_t *s = &ctx->download;
     if (fsync(s->fd_file) != 0) { /* best effort */ }
@@ -381,7 +379,7 @@ static void finalize_success(peer_ctx_t *ctx) {
         return;
     }
 
-    /* non-overwriting final name (SPEC 7.6) */
+    /* tên cuối cùng, không ghi đè file khác (SPEC 7.6) */
     char finalname[NAME_MAX_LEN + 16];
     char finalpath[sizeof(ctx->dl_dir) + sizeof(finalname) + 2];
     int n = 0;
@@ -400,10 +398,10 @@ static void finalize_success(peer_ctx_t *ctx) {
     teardown(ctx, 0);
 }
 
-/* Checks whether the download is actually finished -- every chunk written
- * and a MSG_DONE seen on every channel -- and if so finalizes it. Called
- * after writer results are drained and after each DONE frame, since either
- * event alone can be the "last piece". */
+/* Kiểm tra phiên tải đã thực sự xong chưa — mọi chunk đã ghi xong và mọi
+ * kênh đã thấy MSG_DONE — nếu đúng thì hoàn tất. Gọi sau mỗi lần gom kết
+ * quả ghi đĩa và sau mỗi frame DONE, vì bất kỳ sự kiện nào trong 2 cái đó
+ * cũng có thể là "mảnh ghép cuối cùng". */
 static void check_completion(peer_ctx_t *ctx) {
     download_session_t *s = &ctx->download;
     if (s->received_count != s->total_chunks) return;
@@ -411,12 +409,13 @@ static void check_completion(peer_ctx_t *ctx) {
     finalize_success(ctx);
 }
 
-/* Once every channel has sent its MSG_DONE (meaning the source believes it
- * has sent all chunks on that channel), do one final sweep of the whole
- * chunk range per channel for any still-DL_MISSING chunks and REQ_RANGE
- * them. This catches chunks lost such that missing_detect's "gap before a
- * later arrival" logic never triggered (e.g. the very last chunks on a
- * channel were dropped, so there was no later arrival to detect the gap). */
+/* Khi mọi kênh đã gửi MSG_DONE (nghĩa là nguồn tin rằng đã gửi hết mọi
+ * chunk trên kênh đó), quét lại 1 lượt cuối toàn bộ phạm vi chunk của từng
+ * kênh để tìm chunk nào vẫn còn DL_MISSING rồi REQ_RANGE chúng. Việc này
+ * bắt được những chunk mất mà logic "khoảng trống trước 1 lần tới muộn
+ * hơn" của missing_detect không bao giờ kích hoạt (vd đúng mấy chunk cuối
+ * cùng của 1 kênh bị rớt, nên không có lần tới muộn hơn nào để phát hiện
+ * khoảng trống). */
 static void on_all_done_scan_missing(peer_ctx_t *ctx, download_session_t *s) {
     for (int c = 0; c < s->streams; c++) {
         download_channel_t *ch = &s->ch[c];
@@ -445,20 +444,20 @@ static void on_all_done_scan_missing(peer_ctx_t *ctx, download_session_t *s) {
     }
 }
 
-/* Dispatches one decoded frame received on data channel c:
- *  - MSG_OK: marks DATA_JOIN accepted (channel usable for chunk transfer).
- *  - MSG_ERR: treated as the channel dying (see request_channel_lost).
- *  - MSG_DONE: source finished sending on this channel; carries the whole
- *    file's SHA-256 so all channels' copies can be cross-checked equal
- *    before trusting it in finalize_success.
- *  - MSG_CHUNK: validates chunk id belongs to this channel (stride ==
- *    streams) and has the expected length and CRC32, enforces the receive
- *    window (quota - used, i.e. flow control/RWND per SPEC 7.6), stores the
- *    payload into a free slot and hands it to the writer thread
- *    (writer_submit) rather than writing synchronously, ACKs with the
- *    freshly updated RWND, and triggers missing_detect for gap recovery.
- *    NACKs (bad length/CRC/no free slot) ask the source to resend; a
- *    duplicate of an already-written/in-flight chunk is just re-ACKed. */
+/* Xử lý 1 frame đã giải mã nhận được trên kênh dữ liệu c:
+ *  - MSG_OK: đánh dấu DATA_JOIN được chấp nhận (kênh có thể dùng để truyền
+ *    chunk).
+ *  - MSG_ERR: coi như kênh đã chết (xem request_channel_lost).
+ *  - MSG_DONE: nguồn đã gửi xong trên kênh này; mang theo SHA-256 của cả
+ *    file để đối chiếu các bản DONE của mọi kênh phải khớp nhau trước khi
+ *    tin tưởng dùng trong finalize_success.
+ *  - MSG_CHUNK: kiểm tra chunk id thuộc đúng kênh này (bước nhảy == số
+ *    stream), đúng độ dài và CRC32 kỳ vọng, tuân thủ cửa sổ nhận (quota -
+ *    used, tức điều khiển luồng/RWND theo SPEC 7.6), lưu payload vào 1
+ *    slot trống và giao cho luồng ghi đĩa (writer_submit) thay vì tự ghi
+ *    đồng bộ, ACK kèm RWND mới cập nhật, và gọi missing_detect để phát
+ *    hiện khoảng trống. NACK (sai độ dài/CRC/hết slot) xin nguồn gửi lại;
+ *    1 chunk trùng (đã ghi xong hoặc đang bay) chỉ đơn giản được ACK lại. */
 static void handle_channel_frame(peer_ctx_t *ctx, int c, const frame_header_t *hdr, const uint8_t *payload) {
     download_session_t *s = &ctx->download;
     download_channel_t *ch = &s->ch[c];
@@ -494,13 +493,12 @@ static void handle_channel_frame(peer_ctx_t *ctx, int c, const frame_header_t *h
         s->nack_count++;
         return;
     }
-    /* Decrypt into a local copy before anything else (crc32 check
-     * included): the sender's crc32 always covers the plaintext (see
-     * upload.c), so with --key set the wire bytes are ciphertext and must
-     * be turned back into plaintext first. A plain uint8_t[] copy is used
-     * instead of decrypting `payload` in place, since it points straight
-     * into the channel's read buffer. No-op (data points at payload
-     * unchanged) when no --key was given. */
+    /* Giải mã vào 1 bản copy cục bộ trước khi làm bất cứ gì khác (kể cả
+     * kiểm tra crc32): crc32 bên gửi luôn tính trên bản rõ (xem upload.c),
+     * nên khi có --key thì byte trên đường truyền là bản mã hoá, phải đổi
+     * ngược về bản rõ trước. Dùng 1 mảng uint8_t[] riêng thay vì giải mã
+     * ngay trên `payload`, vì payload trỏ thẳng vào buffer đọc của kênh.
+     * Không làm gì (data vẫn trỏ nguyên vào payload) khi không truyền --key. */
     uint8_t plain[CHUNK_SIZE];
     const uint8_t *data = payload;
     if (ctx->data_key_len > 0) {
@@ -531,7 +529,7 @@ static void handle_channel_frame(peer_ctx_t *ctx, int c, const frame_header_t *h
     int base = c * (RWND_SLOTS / s->streams);
     int slot = -1;
     for (int i = base; i < base + ch->quota; i++) if (!s->slots[i].used) { slot = i; break; }
-    if (slot < 0) { /* shouldn't happen if used<quota */ return; }
+    if (slot < 0) { /* không nên xảy ra nếu used<quota luôn đúng */ return; }
     memcpy(s->slots[slot].buf, data, hdr->length);
     s->slots[slot].len = hdr->length;
     s->slots[slot].chunk = k;
@@ -547,9 +545,9 @@ static void handle_channel_frame(peer_ctx_t *ctx, int c, const frame_header_t *h
     missing_detect(ctx, s, c, k);
 }
 
-/* Pulls every complete frame currently buffered in channel c's recvbuf and
- * dispatches it via handle_channel_frame; stops early if the download ends
- * mid-loop (e.g. a HASH_MISMATCH failure triggered by a DONE frame). */
+/* Lấy hết mọi frame hoàn chỉnh đang có sẵn trong recvbuf của kênh c rồi xử
+ * lý qua handle_channel_frame; dừng sớm nếu phiên tải kết thúc giữa vòng
+ * lặp (vd 1 frame DONE gây ra lỗi HASH_MISMATCH). */
 static void drain_channel_frames(peer_ctx_t *ctx, int c) {
     download_session_t *s = &ctx->download;
     download_channel_t *ch = &s->ch[c];
@@ -563,10 +561,10 @@ static void drain_channel_frames(peer_ctx_t *ctx, int c) {
     }
 }
 
-/* See tracker/main.c's drain_frames/service_readable split for why frames
- * must be extracted after every individual read(), not only once at the
- * end of the burst: a data channel can carry several full-size CHUNK
- * frames back to back, and RECV_BUF only holds a handful of them. */
+/* Xem cách tách drain_frames/service_readable ở tracker/main.c để hiểu vì
+ * sao phải tách frame ra ngay sau MỖI lần read(), không phải chỉ 1 lần ở
+ * cuối đợt đọc: 1 kênh dữ liệu có thể mang liền mấy frame CHUNK kích thước
+ * đầy, mà RECV_BUF chỉ chứa được vài frame như vậy cùng lúc. */
 static void service_channel_readable(peer_ctx_t *ctx, int c) {
     for (int i = 0; i < READ_BURST; i++) {
         download_session_t *s = &ctx->download;
@@ -587,18 +585,18 @@ static void service_channel_readable(peer_ctx_t *ctx, int c) {
     }
 }
 
-/* Handles POLLOUT on a data channel socket: either completes an in-progress
- * non-blocking connect() (checking SO_ERROR; actual DATA_JOIN enqueue is
- * done by the caller in download_on_fd_event once connect succeeds) or, for
- * an already-connected channel, writes as much of its pending sendq as the
- * socket will currently accept. */
+/* Xử lý POLLOUT trên socket 1 kênh dữ liệu: hoặc hoàn tất 1 connect()
+ * non-blocking đang dở (kiểm tra SO_ERROR; việc đưa DATA_JOIN vào hàng đợi
+ * do nơi gọi trong download_on_fd_event làm sau khi connect thành công),
+ * hoặc với 1 kênh đã kết nối xong rồi thì ghi ra socket càng nhiều dữ liệu
+ * trong sendq càng tốt, tuỳ socket chấp nhận được bao nhiêu lúc này. */
 static void service_channel_writable(download_channel_t *ch) {
     if (ch->connecting) {
         int err = 0; socklen_t elen = sizeof err;
         getsockopt(ch->fd, SOL_SOCKET, SO_ERROR, &err, &elen);
         ch->connecting = 0;
         if (err != 0) { close(ch->fd); ch->fd = -1; return; }
-        return; /* DATA_JOIN is queued by caller once connect completes */
+        return; /* DATA_JOIN được nơi gọi đưa vào hàng đợi sau khi connect xong */
     }
     const uint8_t *data = bq_data(&ch->sendq);
     if (!data) return;
@@ -606,11 +604,11 @@ static void service_channel_writable(download_channel_t *ch) {
     if (n > 0) bq_consume(&ch->sendq, (size_t)n);
 }
 
-/* Appends every active data-channel fd (plus the writer thread's wake
- * pipe, used to signal "chunk write completed") to the main poll loop's
- * pfds array. POLLOUT is requested only while connecting or while there's
- * queued output, to avoid needless busy-wakeups. Stops appending once cap
- * is reached rather than overflowing pfds. */
+/* Thêm fd của mọi kênh dữ liệu đang hoạt động (cộng wake pipe của luồng ghi
+ * đĩa, dùng để báo "ghi xong 1 chunk") vào mảng pfds của vòng lặp poll()
+ * chính. Chỉ xin POLLOUT khi đang kết nối dở hoặc còn dữ liệu chờ gửi, để
+ * tránh bị đánh thức vô ích. Dừng thêm khi chạm cap thay vì ghi tràn ra
+ * ngoài pfds. */
 void download_collect_pollfds(peer_ctx_t *ctx, struct pollfd *pfds, int *n, int cap) {
     if (!ctx->download_active) return;
     download_session_t *s = &ctx->download;
@@ -631,15 +629,16 @@ void download_collect_pollfds(peer_ctx_t *ctx, struct pollfd *pfds, int *n, int 
     }
 }
 
-/* Main-loop fd event handler for the download module. Two kinds of fd:
- *  - the writer thread's wake pipe: drained and used as the trigger to
- *    collect its completion results (writer_drain_results), surface any
- *    I/O error as a failure, and re-advertise RWND on channels whose window
- *    had been fully closed (last_advertised == 0) and just freed up a slot
- *    -- this is the window-update half of flow control, sent out-of-band of
- *    any ACK since no new chunk necessarily arrived to piggyback on.
- *  - a data-channel socket: completes connect() and enqueues DATA_JOIN on
- *    success, or otherwise services writable/readable I/O. */
+/* Điểm vào từ vòng lặp chính cho sự kiện trên 1 fd thuộc module download.
+ * Có 2 loại fd:
+ *  - wake pipe của luồng ghi đĩa: đọc hết rồi dùng làm tín hiệu để gom kết
+ *    quả ghi (writer_drain_results), báo lỗi nếu có lỗi I/O, và báo lại
+ *    RWND cho các kênh mà cửa sổ từng đóng hẳn (last_advertised == 0) và
+ *    vừa có slot trống trở lại — đây là nửa "cập nhật cửa sổ" của điều
+ *    khiển luồng, gửi riêng ngoài luồng ACK bình thường vì không nhất
+ *    thiết có chunk mới nào để "đi ké".
+ *  - socket 1 kênh dữ liệu: hoàn tất connect() và đưa DATA_JOIN vào hàng
+ *    đợi nếu thành công, hoặc xử lý I/O đọc/ghi bình thường. */
 void download_on_fd_event(peer_ctx_t *ctx, int fd, short revents, long now) {
     (void)now;
     if (!ctx->download_active) return;
@@ -687,13 +686,13 @@ void download_on_fd_event(peer_ctx_t *ctx, int fd, short revents, long now) {
     }
 }
 
-/* Periodic tick for the active download (called from the main loop every
- * PEER_TICK): resolves a pending CHANNEL_LOST grace period (see
- * request_channel_lost's doc comment) into an actual failure once it
- * expires without the control link separately reporting TRACKER_LOST,
- * releases any --fault-delay-held control frames whose hold time is up,
- * and prints a throttled PROGRESS line (at most once per 500ms) with
- * percent complete and a rolling average transfer rate. */
+/* Việc định kỳ cho phiên tải đang hoạt động (gọi từ vòng lặp chính mỗi
+ * PEER_TICK): biến khoảng ân hạn CHANNEL_LOST đang chờ (xem comment của
+ * request_channel_lost) thành thất bại thật sự khi hết hạn mà kênh điều
+ * khiển không tự báo TRACKER_LOST riêng, thả các frame điều khiển đang bị
+ * --fault-delay giữ mà đã hết giờ, và in 1 dòng PROGRESS có giới hạn tần
+ * suất (tối đa mỗi 500ms) kèm phần trăm hoàn tất và tốc độ truyền trung
+ * bình. */
 void download_run_timers(peer_ctx_t *ctx, long now) {
     if (!ctx->download_active) return;
     download_session_t *s = &ctx->download;
@@ -714,9 +713,9 @@ void download_run_timers(peer_ctx_t *ctx, long now) {
     }
 }
 
-/* Currently unused hook (status reporting is done inline by cli.c's
- * cmd_status); kept for symmetry with other modules' print_status entry
- * points. */
+/* Hook hiện chưa dùng tới (việc báo trạng thái đã được cli.c's cmd_status
+ * làm ngay tại chỗ); giữ lại chỉ để khớp với các điểm vào print_status của
+ * module khác. */
 void download_print_status(peer_ctx_t *ctx) {
     (void)ctx;
 }

@@ -1,7 +1,7 @@
 /* common/frame.h
- * Big-endian integer encode/decode, frame header encode/decode, string
- * (str) encode/decode, and the per-connection receive buffer / frame
- * splitter described in SPEC v2 section 3.2.
+ * Mã hoá/giải mã số nguyên big-endian, mã hoá/giải mã header frame, mã
+ * hoá/giải mã kiểu chuỗi (str), và bộ đệm nhận + tách frame cho mỗi kết
+ * nối, mô tả ở SPEC v2 mục 3.2.
  */
 #ifndef BTL_FRAME_H
 #define BTL_FRAME_H
@@ -11,7 +11,7 @@
 #include <sys/types.h>
 #include "protocol.h"
 
-/* ---- big-endian integer helpers ---- */
+/* ---- hàm phụ số nguyên big-endian ---- */
 void put_u16(uint8_t *p, uint16_t v);
 void put_u32(uint8_t *p, uint32_t v);
 void put_u64(uint8_t *p, uint64_t v);
@@ -19,7 +19,7 @@ uint16_t get_u16(const uint8_t *p);
 uint32_t get_u32(const uint8_t *p);
 uint64_t get_u64(const uint8_t *p);
 
-/* ---- frame header ---- */
+/* ---- header của frame ---- */
 typedef struct {
     uint16_t magic;
     uint8_t  version;
@@ -32,69 +32,71 @@ typedef struct {
     uint32_t crc32;
 } frame_header_t;
 
-/* Encodes hdr into buf[0..HEADER_LEN). buf must have room for HEADER_LEN. */
+/* Mã hoá hdr vào buf[0..HEADER_LEN). buf phải có đủ chỗ cho HEADER_LEN byte. */
 void frame_header_encode(const frame_header_t *hdr, uint8_t *buf);
-/* Decodes buf[0..HEADER_LEN) into hdr. Never fails (pure field extraction);
- * semantic validation is done by frame_header_validate. */
+/* Giải mã buf[0..HEADER_LEN) vào hdr. Không bao giờ thất bại (chỉ tách
+ * trường thuần tuý); việc kiểm tra ý nghĩa hợp lệ do frame_header_validate
+ * đảm nhiệm. */
 void frame_header_decode(const uint8_t *buf, frame_header_t *hdr);
 
-/* Validates a decoded header against SPEC 3.2 step 2.
- * Returns 0 if valid. On error returns one of ERR_BAD_FRAME,
- * ERR_BAD_VERSION, ERR_UNKNOWN_TYPE (see protocol.h), in that priority:
- * magic, then version, then type, then reserved flag bits, then length.
- * is_data_conn selects the restricted type set allowed on a DATA connection
- * (CHUNK, ACK, NACK, REQ_RANGE, DONE, DATA_JOIN) -- pass 0 for a control
- * or not-yet-classified connection. */
+/* Kiểm tra 1 header đã giải mã theo đúng SPEC 3.2 bước 2.
+ * Trả 0 nếu hợp lệ. Nếu lỗi trả 1 trong ERR_BAD_FRAME, ERR_BAD_VERSION,
+ * ERR_UNKNOWN_TYPE (xem protocol.h), theo đúng thứ tự ưu tiên: magic,
+ * rồi version, rồi type, rồi các bit cờ dự trữ, rồi length.
+ * is_data_conn chọn tập loại frame hẹp hơn được phép trên kết nối DATA
+ * (CHUNK, ACK, NACK, REQ_RANGE, DONE, DATA_JOIN) — truyền 0 cho kết nối
+ * control hoặc kết nối chưa xác định loại. */
 int frame_header_validate(const frame_header_t *hdr, int is_data_conn);
 
-/* ---- str type: 1-byte length + content, no NUL ---- */
-/* Appends a str field to buf at *off, bumping *off. cap is total buf size.
- * Returns 0 on success, -1 if len > 255 or would not fit in cap. */
+/* ---- kiểu str: 1 byte độ dài + nội dung, không có NUL ---- */
+/* Thêm 1 trường str vào buf tại *off, rồi tăng *off lên tương ứng. cap là
+ * tổng kích thước buf. Trả 0 nếu thành công, -1 nếu len > 255 hoặc không
+ * đủ chỗ trong cap. */
 int put_str(uint8_t *buf, size_t cap, size_t *off, const char *s, size_t len);
-/* Reads a str field from buf at *off (buf has `avail` bytes from *off).
- * On success returns 0, sets *out to point inside buf (no copy), *out_len,
- * and advances *off. Returns -1 if truncated. */
+/* Đọc 1 trường str từ buf tại *off (buf còn `avail` byte tính từ *off).
+ * Thành công thì trả 0, cho *out trỏ vào bên trong buf (không copy), set
+ * *out_len, và tăng *off. Trả -1 nếu dữ liệu bị cắt cụt (không đủ byte). */
 int get_str(const uint8_t *buf, size_t avail, size_t *off,
             const uint8_t **out, size_t *out_len);
 
-/* ---- receive buffer / frame splitter (SPEC 3.2) ---- */
+/* ---- bộ đệm nhận / tách frame (SPEC 3.2) ---- */
 typedef struct {
     uint8_t  data[RECV_BUF];
-    size_t   len;            /* bytes written so far (append position) */
-    size_t   off;            /* bytes already consumed from the front */
-    long     partial_since_ms; /* 0 = not currently mid-frame, else start time */
+    size_t   len;            /* số byte đã ghi vào (vị trí để ghi tiếp) */
+    size_t   off;            /* số byte đã tiêu thụ từ đầu buffer */
+    long     partial_since_ms; /* 0 = hiện không đang dở 1 frame, khác 0 = thời điểm bắt đầu dở */
 } recv_buf_t;
 
 void recvbuf_init(recv_buf_t *rb);
 
-/* Appends up to n bytes (already read from the socket) into the buffer.
- * Returns 0 on success, -1 if it would overflow RECV_BUF (caller should
- * treat as BAD_FRAME, since a well-formed frame never exceeds RECV_BUF). */
+/* Thêm tối đa n byte (đã đọc được từ socket) vào buffer. Trả 0 nếu thành
+ * công, -1 nếu sẽ tràn RECV_BUF (caller nên coi đây là BAD_FRAME, vì 1
+ * frame đúng định dạng không bao giờ vượt quá RECV_BUF). */
 int recvbuf_append(recv_buf_t *rb, const uint8_t *data, size_t n);
 
-/* Tries to extract one complete frame from the front of the buffer.
- * On success: returns 1, fills *hdr, sets *payload to point inside rb->data
- * (valid until the buffer is next compacted -- i.e. until the next
- * recvbuf_append or recvbuf_read_fd call; a further recvbuf_extract call
- * alone never invalidates it, since consumed frames are only reclaimed by
- * advancing an internal offset, not by shifting memory). Sets
- * rb->partial_since_ms appropriately.
- * On header/content validation failure: returns -1 and *err_code is set to
- * the appropriate ERR_* code (connection must be closed by caller).
- * If not enough data yet: returns 0 (and starts the partial timer when the
- * first byte of a new frame is present). */
+/* Thử tách ra 1 frame hoàn chỉnh từ đầu buffer.
+ * Thành công: trả 1, điền *hdr, cho *payload trỏ vào bên trong rb->data
+ * (còn hợp lệ cho tới lần buffer bị dồn lại tiếp theo — tức tới lần gọi
+ * recvbuf_append hoặc recvbuf_read_fd kế tiếp; tự gọi lại recvbuf_extract
+ * không làm mất hiệu lực con trỏ này, vì frame đã tiêu thụ chỉ được thu
+ * hồi bằng cách tăng 1 offset nội bộ, không phải dịch chuyển bộ nhớ). Cập
+ * nhật rb->partial_since_ms cho đúng.
+ * Lỗi kiểm tra header/nội dung: trả -1 và set *err_code thành mã ERR_*
+ * phù hợp (caller phải đóng kết nối).
+ * Chưa đủ dữ liệu: trả 0 (và bắt đầu đếm giờ "đang dở" nếu đây là byte đầu
+ * tiên của 1 frame mới). */
 int recvbuf_extract(recv_buf_t *rb, frame_header_t *hdr,
                      const uint8_t **payload, int is_data_conn,
                      long now_ms, int *err_code);
 
-/* Reads once from fd directly into the unused tail of the buffer (no
- * separate scratch-buffer + recvbuf_append step, which could overflow:
- * a read() can return up to its request size even when the buffer
- * already holds a partial frame left over from a previous read). Returns
- * what read() returned (>0 bytes, 0 for EOF, -1 for error with errno
- * set), and on success (>0) also advances rb->len. Returns -2 without
- * calling read() if the buffer has no room at all (never happens for a
- * conforming peer, since RECV_BUF always fits one full max-size frame). */
+/* Đọc 1 lần từ fd thẳng vào phần đuôi còn trống của buffer (không qua 1
+ * buffer tạm trung gian rồi mới recvbuf_append — cách đó có thể tràn: 1
+ * lần read() có thể trả về tối đa đúng kích thước yêu cầu, kể cả khi buffer
+ * đã có sẵn 1 phần frame dở từ lần đọc trước). Trả về đúng giá trị read()
+ * trả (>0 byte, 0 là EOF, -1 là lỗi kèm errno), và nếu thành công (>0) thì
+ * cũng tự tăng rb->len. Trả -2 mà không gọi read() nếu buffer đã hết sạch
+ * chỗ trống (không bao giờ xảy ra với 1 peer đúng chuẩn, vì RECV_BUF luôn
+ * đủ chứa 1 frame kích thước tối đa). */
 ssize_t recvbuf_read_fd(recv_buf_t *rb, int fd);
 
 #endif /* BTL_FRAME_H */

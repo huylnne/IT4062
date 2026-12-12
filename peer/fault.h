@@ -1,16 +1,16 @@
-/* peer/fault.h — test-only fault injection options (SPEC 8.3). */
+/* peer/fault.h — các tuỳ chọn mô phỏng lỗi mạng, chỉ dùng để test (SPEC 8.3). */
 #ifndef PEER_FAULT_H
 #define PEER_FAULT_H
 #include "peer_ctx.h"
 
 void fault_init(fault_opts_t *f);
-/* Parses one --fault-* or PEER_FIXED_WINDOW-style CLI argument. Returns 1 if
- * it recognized and consumed argv[i] (a single argument, "--x=y" form),
- * 0 if not a fault option. */
+/* Đọc 1 tham số dòng lệnh kiểu --fault-* hoặc PEER_FIXED_WINDOW. Trả về 1
+ * nếu nhận ra và đã dùng hết argv[i] (dạng "--x=y" gộp trong 1 tham số),
+ * trả về 0 nếu không phải tuỳ chọn fault. */
 int fault_parse_arg(fault_opts_t *f, const char *arg);
-/* True if chunk_id is in the first-send drop list. */
+/* Đúng nếu chunk_id nằm trong danh sách chủ động không gửi lần đầu. */
 int fault_should_drop(const fault_opts_t *f, uint32_t chunk_id);
-/* True if chunk_id is the one chunk to corrupt on first send. */
+/* Đúng nếu chunk_id là chunk duy nhất bị cố ý làm hỏng ở lần gửi đầu. */
 int fault_should_corrupt(const fault_opts_t *f, uint32_t chunk_id);
 
 #endif

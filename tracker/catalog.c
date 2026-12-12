@@ -1,17 +1,20 @@
-/* tracker/catalog.c — see catalog.h. Linear scan is fine: MAX_CATALOG=4096
- * and operations happen only on SHARE/UNSHARE/disconnect, not per-frame-hot-path.
+/* tracker/catalog.c — xem catalog.h. Duyệt tuyến tính là đủ nhanh: MAX_CATALOG
+ * chỉ 4096, và các thao tác chỉ xảy ra lúc SHARE/UNSHARE/ngắt kết nối, không
+ * phải đường xử lý nóng (hot path) chạy mỗi frame.
  */
 #include "catalog.h"
 #include <string.h>
 
+/* Xoá trắng catalog (mọi entry đều rảnh, count = 0). Gọi đúng 1 lần lúc
+ * khởi động. */
 void catalog_init(catalog_t *cat) {
     memset(cat, 0, sizeof *cat);
 }
 
-/* Scans entries in insertion order (via cat->order) for an in-use entry
- * matching exactly (owner,filename). Shared lookup helper behind
- * catalog_find/catalog_remove/catalog_get_size. Returns the slot index into
- * cat->entries[], or -1 if no match. */
+/* Duyệt các entry theo đúng thứ tự thêm vào (qua cat->order) tìm 1 entry
+ * đang dùng (in_use) khớp chính xác (owner,filename). Hàm tra cứu dùng
+ * chung cho catalog_find/catalog_remove/catalog_get_size. Trả về chỉ số
+ * (index) vào cat->entries[], hoặc -1 nếu không tìm thấy. */
 static int find_idx(catalog_t *cat, const char *owner, size_t owner_len,
                      const char *filename, size_t filename_len) {
     for (int k = 0; k < cat->count; k++) {
@@ -28,22 +31,22 @@ static int find_idx(catalog_t *cat, const char *owner, size_t owner_len,
     return -1;
 }
 
-/* Public existence check: used by SHARE to reject duplicate (owner,filename)
- * announcements. */
+/* Kiểm tra tồn tại (dùng ngoài file này): SHARE gọi hàm này để từ chối
+ * công bố trùng (owner,filename). */
 int catalog_find(catalog_t *cat, const char *owner, size_t owner_len,
                   const char *filename, size_t filename_len) {
     return find_idx(cat, owner, owner_len, filename, filename_len) >= 0;
 }
 
-/* Inserts a new catalog entry for a file a CONTROL conn has just announced
- * via SHARE. Fails with -1 if the catalog is already at MAX_CATALOG (caller
- * reports ERR_FULL) or, defensively, if no free slot can be found even
- * though count < MAX_CATALOG (should not happen if count is kept in sync).
- * Does not check for duplicates; caller must catalog_find() first. */
+/* Thêm 1 entry catalog mới cho file mà 1 conn CONTROL vừa công bố qua
+ * SHARE. Trả -1 nếu catalog đã đầy MAX_CATALOG (caller báo ERR_FULL), hoặc
+ * (trường hợp phòng vệ) nếu không tìm được slot trống dù count < MAX_CATALOG
+ * (không nên xảy ra nếu count luôn đồng bộ đúng). Không tự kiểm tra trùng
+ * lặp; caller phải gọi catalog_find() trước. */
 int catalog_add(catalog_t *cat, int owner_conn, const char *owner, size_t owner_len,
                  const char *filename, size_t filename_len, uint64_t size) {
     if (cat->count >= MAX_CATALOG) return -1;
-    /* find a free slot (entries array may have holes from removals) */
+    /* tìm 1 slot trống (mảng entries có thể có "lỗ hổng" do đã xoá trước đó) */
     int slot = -1;
     for (int i = 0; i < MAX_CATALOG; i++) {
         if (!cat->entries[i].in_use) { slot = i; break; }
@@ -61,9 +64,9 @@ int catalog_add(catalog_t *cat, int owner_conn, const char *owner, size_t owner_
     return 0;
 }
 
-/* Removes `slot` from the order[] insertion-order index (shifting later
- * entries down) and decrements count. Does not touch entries[slot] itself;
- * callers clear in_use before/after calling this. */
+/* Xoá `slot` khỏi mảng order[] (mảng theo thứ tự thêm vào), dồn các entry
+ * phía sau lên và giảm count. Không đụng tới entries[slot] — caller tự xoá
+ * in_use trước/sau khi gọi hàm này. */
 static void remove_from_order(catalog_t *cat, int slot) {
     for (int k = 0; k < cat->count; k++) {
         if (cat->order[k] == slot) {
@@ -75,7 +78,7 @@ static void remove_from_order(catalog_t *cat, int slot) {
     }
 }
 
-/* Removes a single (owner,filename) entry, used by the UNSHARE command. */
+/* Xoá 1 entry (owner,filename) duy nhất — dùng cho lệnh UNSHARE. */
 int catalog_remove(catalog_t *cat, const char *owner, size_t owner_len,
                     const char *filename, size_t filename_len) {
     int slot = find_idx(cat, owner, owner_len, filename, filename_len);
@@ -85,10 +88,10 @@ int catalog_remove(catalog_t *cat, const char *owner, size_t owner_len,
     return 1;
 }
 
-/* Bulk cleanup when a CONTROL conn disconnects: removes every catalog entry
- * it owns so other peers no longer see files that are no longer being
- * served. Collects matching slots first, then removes them, to avoid
- * mutating cat->order while iterating over it. */
+/* Dọn dẹp hàng loạt khi 1 conn CONTROL ngắt kết nối: xoá mọi entry catalog
+ * mà nó sở hữu, để các peer khác không còn thấy những file không còn ai
+ * phục vụ nữa. Gom trước danh sách slot cần xoá rồi mới xoá, để tránh sửa
+ * cat->order ngay trong lúc đang duyệt nó. */
 void catalog_remove_all_by_conn(catalog_t *cat, int owner_conn) {
     int slots[MAX_CATALOG];
     int n = 0;
@@ -104,8 +107,8 @@ void catalog_remove_all_by_conn(catalog_t *cat, int owner_conn) {
     }
 }
 
-/* Used by GET handling to learn the file size (and total chunk count, derived
- * by the caller) before opening a transfer session. */
+/* Dùng khi xử lý GET để biết kích thước file (số chunk tổng do caller tự
+ * tính thêm) trước khi mở 1 phiên truyền. */
 int catalog_get_size(catalog_t *cat, const char *owner, size_t owner_len,
                       const char *filename, size_t filename_len, uint64_t *size_out) {
     int slot = find_idx(cat, owner, owner_len, filename, filename_len);

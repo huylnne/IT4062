@@ -1,5 +1,6 @@
-/* peer/link.c — see link.h. Owns the Tracker control-channel socket, the
- * pending-command FIFO, and reconnect/backoff (SPEC 7.4, 7.10).
+/* peer/link.c — xem link.h. Quản lý socket kênh điều khiển tới Tracker,
+ * hàng đợi (FIFO) lệnh đang chờ trả lời, và reconnect/backoff (SPEC 7.4,
+ * 7.10).
  */
 #include "link.h"
 #include "upload.h"
@@ -22,6 +23,7 @@
 static const long BACKOFF_TABLE[] = { 1000, 2000, 4000, 8000, 16000, 30000 };
 #define BACKOFF_TABLE_LEN (int)(sizeof(BACKOFF_TABLE)/sizeof(BACKOFF_TABLE[0]))
 
+/* Phân tích chuỗi HOST:PORT thành các trường của link. */
 int link_parse_tracker_addr(link_ctx_t *lk, const char *hostport) {
     const char *colon = strrchr(hostport, ':');
     if (!colon) return -1;
@@ -34,8 +36,9 @@ int link_parse_tracker_addr(link_ctx_t *lk, const char *hostport) {
     return 0;
 }
 
-/* Initializes link state before the first connect attempt: fd=-1 /
- * DISCONNECTED, send/recv buffers ready, username copied in for JOIN. */
+/* Khởi tạo trạng thái link trước lần thử connect đầu tiên: fd=-1 /
+ * DISCONNECTED, buffer gửi/nhận sẵn sàng, username được copy vào để dùng
+ * khi gửi JOIN. */
 void link_init(link_ctx_t *lk, const char *username) {
     memset(lk, 0, sizeof *lk);
     lk->fd = -1;
@@ -46,10 +49,10 @@ void link_init(link_ctx_t *lk, const char *username) {
     recvbuf_init(&lk->rb);
 }
 
-/* Opens a non-blocking TCP connection to the Tracker's control port
- * (hostname or dotted IPv4, like download.c's connect_data). On success
- * stores the fd in lk->fd (connect may still be completing
- * asynchronously); on failure returns -1 without touching lk->fd. */
+/* Mở 1 kết nối TCP non-blocking tới cổng điều khiển của Tracker (hostname
+ * hoặc IPv4 dạng chấm, giống connect_data của download.c). Thành công thì
+ * lưu fd vào lk->fd (connect có thể vẫn đang hoàn tất bất đồng bộ); thất
+ * bại thì trả về -1 và không đụng tới lk->fd. */
 static int do_connect(link_ctx_t *lk) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -74,9 +77,9 @@ static int do_connect(link_ctx_t *lk) {
     return -1;
 }
 
-/* Clears send/receive buffers and the pending-command FIFO before a fresh
- * (re)connect attempt, so stale queued bytes/commands from the old
- * connection don't leak into the new one. */
+/* Xoá sạch buffer gửi/nhận và hàng đợi lệnh đang chờ (FIFO) trước 1 lần
+ * (re)connect mới, để byte/lệnh còn sót lại từ kết nối cũ không bị lẫn
+ * sang kết nối mới. */
 static void reset_link_io(link_ctx_t *lk) {
     bq_free(&lk->sendq);
     bq_init(&lk->sendq);
@@ -84,10 +87,10 @@ static void reset_link_io(link_ctx_t *lk) {
     lk->pending_head = lk->pending_count = 0;
 }
 
-/* Encodes and enqueues a raw frame (header + payload, with CRC32 computed
- * here) onto the control link's send queue; the actual socket write
- * happens later via link_on_writable. Returns -1 if the link is down or
- * the queue append fails (e.g. OOM). */
+/* Đóng gói và đưa 1 frame thô (header + payload, CRC32 được tính ngay ở
+ * đây) vào hàng đợi gửi của kênh điều khiển; việc ghi xuống socket thật sự
+ * diễn ra sau, qua link_on_writable. Trả về -1 nếu link đang đứt hoặc đưa
+ * vào hàng đợi thất bại (vd hết bộ nhớ). */
 int link_send_frame(peer_ctx_t *ctx, uint8_t type, uint8_t flags, uint32_t tid,
                      const uint8_t *payload, size_t len) {
     link_ctx_t *lk = &ctx->link;
@@ -104,34 +107,36 @@ int link_send_frame(peer_ctx_t *ctx, uint8_t type, uint8_t flags, uint32_t tid,
     return 0;
 }
 
-/* Pushes a pending_cmd_t onto the tail of the FIFO ring buffer (array-based
- * circular queue). The FIFO lets the peer match an asynchronous Tracker
- * reply back to the request that caused it (Tracker replies in order, one
- * per request), since the control channel is otherwise request-less. */
+/* Thêm 1 pending_cmd_t vào cuối hàng đợi vòng (mảng dùng như circular
+ * queue). Hàng đợi này giúp peer khớp đúng 1 trả lời bất đồng bộ của
+ * Tracker với đúng yêu cầu đã gây ra nó (Tracker trả lời theo đúng thứ tự,
+ * 1 trả lời cho 1 yêu cầu), vì kênh điều khiển không có cách nào khác để
+ * biết trả lời này ứng với yêu cầu nào. */
 static void push_pending(link_ctx_t *lk, pending_cmd_t *pc) {
-    if (lk->pending_count >= PENDING_CMD_MAX) return; /* drop silently: shouldn't happen in practice */
+    if (lk->pending_count >= PENDING_CMD_MAX) return; /* âm thầm bỏ qua: thực tế không nên xảy ra */
     int idx = (lk->pending_head + lk->pending_count) % PENDING_CMD_MAX;
     lk->pending[idx] = *pc;
     lk->pending_count++;
 }
 
-/* Returns the oldest still-unanswered pending command (the next reply is
- * assumed to answer this one), or NULL if none are outstanding. */
+/* Trả về lệnh đang chờ cũ nhất, chưa có trả lời (trả lời tiếp theo nhận
+ * được mặc định coi là trả lời cho lệnh này), hoặc NULL nếu không còn lệnh
+ * nào đang chờ. */
 static pending_cmd_t *front_pending(link_ctx_t *lk) {
     if (lk->pending_count == 0) return NULL;
     return &lk->pending[lk->pending_head];
 }
 
-/* Removes the oldest pending command once its reply has been handled. */
+/* Bỏ lệnh đang chờ cũ nhất ra khỏi hàng đợi, sau khi trả lời của nó đã được xử lý. */
 static void pop_pending(link_ctx_t *lk) {
     if (lk->pending_count == 0) return;
     lk->pending_head = (lk->pending_head + 1) % PENDING_CMD_MAX;
     lk->pending_count--;
 }
 
-/* Sends MSG_JOIN with this peer's username and registers a PCMD_JOIN
- * pending command so the OK/ERR reply can drive the JOINING->SYNCING/
- * DISCONNECTED transition. */
+/* Gửi MSG_JOIN kèm username của peer này và đăng ký 1 lệnh PCMD_JOIN đang
+ * chờ, để khi có trả lời OK/ERR thì biết đường chuyển trạng thái
+ * JOINING->SYNCING/DISCONNECTED. */
 int link_send_join(peer_ctx_t *ctx) {
     link_ctx_t *lk = &ctx->link;
     uint8_t buf[1 + USER_MAX_LEN];
@@ -210,36 +215,35 @@ int link_send_cancel(peer_ctx_t *ctx, uint32_t tid) {
     return link_send_frame(ctx, MSG_CANCEL, 0, tid, NULL, 0);
 }
 
-/* ---- reply / event dispatch ---- */
+/* ---- xử lý trả lời / sự kiện ---- */
 
-/* Prints a one-line ERR report to the user for a failed request. pc is
- * currently unused (kept for a future per-command-kind message) -- msg is
- * a short human-readable hint about which operation failed. */
+/* In 1 dòng ERR cho người dùng khi 1 yêu cầu thất bại. pc hiện chưa dùng
+ * tới (để dành cho sau này nếu cần thông điệp riêng theo từng loại lệnh)
+ * -- msg là gợi ý ngắn, dễ đọc, cho biết thao tác nào vừa thất bại. */
 static void print_err_line(const pending_cmd_t *pc, uint16_t code, const char *msg) {
     (void)pc;
     printf("ERR %s %s\n", err_code_name(code), msg ? msg : "");
 }
 
-/* Matches an incoming reply-type frame to the oldest pending command and
- * acts on it:
- *  - LIST/SEARCH: accumulates FILE_... lines from (possibly multiple)
- *    LIST_RESP frames and only pops the pending command once
- *    FLAG_LAST_FRAME is seen (the catalog can span more than one frame).
- *  - GET: GET_OK hands off to download_on_get_ok to actually start the
- *    session; BUSY reports the owner peer is already at its upload-session
- *    limit.
- *  - generic OK: pops and performs the kind-specific side effect (JOIN
- *    transitions link state to SYNCING to begin share resync; SHARE/
- *    UNSHARE commit the pending change to the local shares list only now,
- *    i.e. on Tracker confirmation, never speculatively).
- *  - generic ERR: pops and prints the error; a JOIN failing with
- *    ERR_NAME_TAKEN during reconnect is additionally handled by the caller
- *    (see link_drain_frames). */
+/* Khớp 1 frame trả lời đến với lệnh đang chờ cũ nhất rồi xử lý tương ứng:
+ *  - LIST/SEARCH: gom các dòng FILE_... từ (có thể nhiều) frame LIST_RESP,
+ *    chỉ bỏ lệnh đang chờ ra khỏi hàng đợi khi thấy FLAG_LAST_FRAME (catalog
+ *    có thể trải dài trên nhiều frame).
+ *  - GET: GET_OK thì giao cho download_on_get_ok để thực sự bắt đầu phiên
+ *    tải; BUSY thì báo chủ file đã đạt giới hạn số phiên upload đồng thời.
+ *  - OK chung chung: bỏ khỏi hàng đợi rồi thực hiện hiệu ứng riêng theo
+ *    loại lệnh (JOIN chuyển trạng thái link sang SYNCING để bắt đầu đồng
+ *    bộ lại danh sách share; SHARE/UNSHARE chỉ thực sự áp dụng thay đổi
+ *    vào danh sách share cục bộ tới giờ này, tức là khi Tracker xác nhận,
+ *    không bao giờ áp dụng trước khi chắc chắn).
+ *  - ERR chung chung: bỏ khỏi hàng đợi rồi in lỗi; riêng JOIN thất bại với
+ *    ERR_NAME_TAKEN trong lúc reconnect còn được nơi gọi xử lý thêm (xem
+ *    link_drain_frames). */
 static void handle_pending_reply(peer_ctx_t *ctx, const frame_header_t *hdr,
                                   const uint8_t *payload, size_t len) {
     link_ctx_t *lk = &ctx->link;
     pending_cmd_t *pc = front_pending(lk);
-    if (!pc) return; /* unexpected reply; ignore */
+    if (!pc) return; /* trả lời bất ngờ, không khớp lệnh nào đang chờ; bỏ qua */
 
     if (pc->kind == PCMD_LIST || pc->kind == PCMD_SEARCH) {
         if (hdr->type != MSG_LIST_RESP) { pop_pending(lk); return; }
@@ -308,22 +312,22 @@ static void handle_pending_reply(peer_ctx_t *ctx, const frame_header_t *hdr,
         uint16_t code = len >= 2 ? get_u16(payload) : ERR_BAD_FRAME;
         pop_pending(lk);
         if (pc->kind == PCMD_JOIN && code == ERR_NAME_TAKEN && lk->state == LINK_JOINING) {
-            /* handled specially during reconnect (SPEC 7.10 step 2) by caller */
+            /* được nơi gọi xử lý đặc biệt trong lúc reconnect (SPEC 7.10 bước 2) */
         }
         print_err_line(pc, code, "tracker error");
         return;
     }
 }
 
-/* Handles control-channel frames that are NOT replies to one of our own
- * pending requests, but unsolicited session events the Tracker relays for
- * an upload/download transfer identified by hdr->transfer_id:
- *  - SEND_REQ: another peer wants to download a file we share; routed to
- *    upload.c to decide accept/reject and spin up an upload session.
- *  - ABORT: the Tracker or downloader aborted our upload session.
- *  - SOURCE_GONE: the peer we're downloading from disconnected.
- *  - OK/ERR with a nonzero transfer_id: session-scoped completion/error,
- *    routed to whichever of upload/download currently owns that tid. */
+/* Xử lý các frame trên kênh điều khiển KHÔNG phải trả lời cho 1 yêu cầu
+ * của chính mình, mà là sự kiện phiên không mời mà tới, do Tracker chuyển
+ * tiếp cho 1 phiên upload/download, xác định bằng hdr->transfer_id:
+ *  - SEND_REQ: 1 peer khác muốn tải 1 file mình đang chia sẻ; chuyển cho
+ *    upload.c quyết định nhận/từ chối và dựng phiên upload.
+ *  - ABORT: Tracker hoặc người tải huỷ phiên upload của mình.
+ *  - SOURCE_GONE: peer mình đang tải từ đó vừa mất kết nối.
+ *  - OK/ERR kèm transfer_id khác 0: kết quả/lỗi gắn với 1 phiên cụ thể,
+ *    chuyển cho đúng module (upload hay download) đang giữ tid đó. */
 static void dispatch_session_event(peer_ctx_t *ctx, const frame_header_t *hdr,
                                     const uint8_t *payload, size_t len) {
     uint32_t tid = hdr->transfer_id;
@@ -364,12 +368,13 @@ static void dispatch_session_event(peer_ctx_t *ctx, const frame_header_t *hdr,
     }
 }
 
-/* Top-level routing for one decoded control-channel frame once the link is
- * past the JOINING handshake: PONG is just a liveness ack (nothing to do);
- * frames recognizable as "replies to our own pending request" go to
- * handle_pending_reply, everything else (session events pushed by the
- * Tracker) goes to dispatch_session_event. Also updates last_recv_ms for
- * the silence-timeout check in link_run_timers. */
+/* Điểm phân loại chính cho 1 frame đã giải mã trên kênh điều khiển, khi
+ * link đã qua khỏi bước bắt tay JOINING: PONG chỉ là xác nhận còn sống
+ * (không cần làm gì thêm); frame nhận ra là "trả lời cho 1 yêu cầu của
+ * chính mình" thì đi vào handle_pending_reply, còn lại (sự kiện phiên do
+ * Tracker chủ động đẩy tới) thì đi vào dispatch_session_event. Đồng thời
+ * cập nhật last_recv_ms để phục vụ kiểm tra im lặng (silence timeout) ở
+ * link_run_timers. */
 static void process_tracker_frame(peer_ctx_t *ctx, const frame_header_t *hdr,
                                    const uint8_t *payload, long now) {
     link_ctx_t *lk = &ctx->link;
@@ -386,14 +391,14 @@ static void process_tracker_frame(peer_ctx_t *ctx, const frame_header_t *hdr,
     }
 }
 
-/* ---- connection lifecycle ---- */
+/* ---- vòng đời kết nối ---- */
 
 int link_initial_connect(peer_ctx_t *ctx) {
     link_ctx_t *lk = &ctx->link;
     if (do_connect(lk) != 0) return -1;
     lk->state = LINK_CONNECTING;
     long deadline = now_ms() + CONNECT_TIMEOUT;
-    /* wait for connect() to complete */
+    /* chờ connect() hoàn tất */
     for (;;) {
         long remain = deadline - now_ms();
         if (remain <= 0) { close(lk->fd); lk->fd = -1; return -1; }
@@ -408,8 +413,8 @@ int link_initial_connect(peer_ctx_t *ctx) {
     }
     lk->state = LINK_JOINING;
     link_send_join(ctx);
-    /* wait for OK/ERR, synchronously, since the rest of the program has
-     * not started yet (SPEC 7.10 "Khởi động lần đầu"). */
+    /* chờ OK/ERR 1 cách đồng bộ, vì phần còn lại của chương trình chưa
+     * chạy (SPEC 7.10 "Khởi động lần đầu"). */
     deadline = now_ms() + CONNECT_TIMEOUT;
     while (lk->state == LINK_JOINING) {
         long remain = deadline - now_ms();
@@ -440,16 +445,16 @@ int link_initial_connect(peer_ctx_t *ctx) {
             }
         }
     }
-    lk->state = LINK_READY; /* no shares to resync yet at startup */
+    lk->state = LINK_READY; /* lúc khởi động chưa có share nào cần đồng bộ lại */
     lk->last_recv_ms = lk->last_send_ms = now_ms();
     return 0;
 }
 
-/* Starts (or retries) a non-blocking reconnect attempt: resets stale I/O
- * state, attempts connect(), and on immediate failure schedules the next
- * attempt using exponential backoff (BACKOFF_TABLE, capped). On success the
- * state becomes CONNECTING and the handshake continues once POLLOUT fires
- * (link_on_writable). */
+/* Bắt đầu (hoặc thử lại) 1 lần reconnect non-blocking: xoá sạch trạng
+ * thái I/O cũ, thử connect(), và nếu thất bại ngay thì lên lịch lần thử
+ * tiếp theo theo kiểu backoff tăng dần (BACKOFF_TABLE, có giới hạn trên).
+ * Nếu thành công thì chuyển sang CONNECTING, phần bắt tay còn lại tiếp
+ * tục khi POLLOUT xảy ra (link_on_writable). */
 void link_begin_connect(peer_ctx_t *ctx, long now) {
     link_ctx_t *lk = &ctx->link;
     reset_link_io(lk);
@@ -464,17 +469,17 @@ void link_begin_connect(peer_ctx_t *ctx, long now) {
     lk->state = LINK_CONNECTING;
 }
 
-/* Whether the main loop should poll the link fd for POLLOUT: true while a
- * non-blocking connect() is still completing, or whenever there's queued
- * outgoing data. */
+/* Vòng lặp chính có cần poll() fd của link để chờ POLLOUT hay không: đúng
+ * trong lúc connect() non-blocking còn đang hoàn tất, hoặc bất cứ khi nào
+ * còn dữ liệu chờ gửi đi. */
 int link_want_pollout(const link_ctx_t *lk) {
     return lk->state == LINK_CONNECTING || bq_size(&lk->sendq) > 0;
 }
 
-/* Handles POLLOUT on the control link: while CONNECTING, checks SO_ERROR
- * to see if connect() succeeded and if so immediately sends JOIN and moves
- * to JOINING; otherwise flushes as much of the pending sendq as the socket
- * currently accepts. */
+/* Xử lý POLLOUT trên link điều khiển: lúc đang CONNECTING thì kiểm tra
+ * SO_ERROR xem connect() có thành công không, thành công thì gửi JOIN
+ * ngay và chuyển sang JOINING; ngược lại thì đẩy xuống socket càng nhiều
+ * dữ liệu trong sendq càng tốt, tuỳ socket chấp nhận được bao nhiêu. */
 void link_on_writable(peer_ctx_t *ctx, long now) {
     link_ctx_t *lk = &ctx->link;
     if (lk->state == LINK_CONNECTING) {
@@ -495,9 +500,9 @@ void link_on_writable(peer_ctx_t *ctx, long now) {
     }
 }
 
-/* Extracts and dispatches every complete frame currently buffered; see
- * tracker/main.c's drain_frames for why this must run after every
- * individual read() rather than only once at the end of a read burst. */
+/* Tách và xử lý mọi frame hoàn chỉnh đang có trong buffer; xem comment của
+ * drain_frames ở tracker/main.c để hiểu vì sao bắt buộc phải chạy sau MỖI
+ * lần read() riêng lẻ, chứ không chỉ 1 lần duy nhất ở cuối cả đợt đọc. */
 static void link_drain_frames(peer_ctx_t *ctx, long now) {
     link_ctx_t *lk = &ctx->link;
     for (;;) {
@@ -514,14 +519,14 @@ static void link_drain_frames(peer_ctx_t *ctx, long now) {
                 lk->ever_joined = 1;
                 lk->state = LINK_SYNCING;
                 lk->resync_idx = 0;
-                /* last_recv_ms/last_send_ms must be re-based to "now" on
-                 * every (re)connect, not just the very first one: otherwise
-                 * a reconnect after more than PEER_SILENCE_TIMEOUT of
-                 * downtime inherits a stale last_recv_ms from the old
-                 * connection, and the very next link_run_timers() tick
-                 * immediately treats the fresh connection as silent and
-                 * disconnects it again -- an infinite RECONNECTED/
-                 * TRACKER_LOST loop. */
+                /* last_recv_ms/last_send_ms phải được đặt lại về "now" ở
+                 * MỌI lần (re)connect, không chỉ lần đầu tiên: nếu không,
+                 * 1 lần reconnect sau khi Tracker đã chết lâu hơn
+                 * PEER_SILENCE_TIMEOUT sẽ thừa hưởng last_recv_ms cũ (của
+                 * kết nối trước), khiến ngay lượt link_run_timers() tiếp
+                 * theo lập tức coi kết nối vừa mới này là im lặng và ngắt
+                 * nó lần nữa -- gây ra vòng lặp vô hạn RECONNECTED/
+                 * TRACKER_LOST. */
                 lk->last_recv_ms = lk->last_send_ms = now;
             } else if (hdr.type == MSG_ERR) {
                 uint16_t code = hdr.length >= 2 ? get_u16(payload) : 0;
@@ -542,10 +547,10 @@ static void link_drain_frames(peer_ctx_t *ctx, long now) {
     }
 
     if (lk->state == LINK_SYNCING) {
-        /* send next SHARE to resync, one at a time, waiting for its reply
-         * via the pending queue before moving to the next (simplification:
-         * we just fire them all since Tracker processes in order and we
-         * don't need the per-file reply to proceed -- see NOTES.md). */
+        /* gửi lần lượt từng SHARE để đồng bộ lại, không chờ trả lời của
+         * từng cái trước khi gửi cái kế tiếp (đơn giản hoá: cứ bắn hết đi
+         * vì Tracker xử lý tuần tự và mình không cần trả lời riêng từng
+         * file mới đi tiếp được -- xem NOTES.md). */
         while (lk->resync_idx < SHARES_MAX) {
             share_entry_t *e = &ctx->shares.entries[lk->resync_idx];
             lk->resync_idx++;
@@ -557,19 +562,19 @@ static void link_drain_frames(peer_ctx_t *ctx, long now) {
     }
 }
 
-/* Handles POLLIN on the control link: reads in a bounded burst (READ_BURST
- * iterations, like download.c's service_channel_readable) to avoid
- * starving other fds on a very chatty connection, extracting and
- * dispatching frames after every individual read() rather than only once
- * at the end (see link_drain_frames's doc comment for why). Any read
- * error/EOF triggers disconnect handling. */
+/* Xử lý POLLIN trên link điều khiển: đọc theo từng đợt có giới hạn
+ * (READ_BURST lần, giống service_channel_readable của download.c) để
+ * tránh 1 kết nối quá "nhiều chuyện" chiếm hết thời gian của các fd khác,
+ * tách và xử lý frame sau MỖI lần read() riêng lẻ thay vì chỉ 1 lần ở
+ * cuối (xem comment của link_drain_frames để hiểu lý do). Mọi lỗi đọc/EOF
+ * đều kích hoạt xử lý mất kết nối. */
 void link_on_readable(peer_ctx_t *ctx, long now) {
     link_ctx_t *lk = &ctx->link;
     for (int i = 0; i < READ_BURST; i++) {
         size_t cap_before = RECV_BUF - lk->rb.len;
         ssize_t n = recvbuf_read_fd(&lk->rb, lk->fd);
         if (n > 0) {
-            /* appended in place */
+            /* đã được nối thêm vào buffer */
         } else if (n == 0 || n == -2) {
             link_handle_disconnect(ctx, now); return;
         } else {
@@ -583,19 +588,19 @@ void link_on_readable(peer_ctx_t *ctx, long now) {
     }
 }
 
-/* Called when poll() reports POLLERR/POLLHUP on the link fd. */
+/* Gọi khi poll() báo POLLERR/POLLHUP trên fd của link. */
 void link_on_error(peer_ctx_t *ctx, long now) {
     link_handle_disconnect(ctx, now);
 }
 
-/* Tears down the control link in response to any failure or clean loss
- * (socket error, EOF, CRC mismatch, PEER_SILENCE_TIMEOUT, failed JOIN):
- * closes the fd, fails every outstanding pending command with
- * NOT_CONNECTED, prints TRACKER_LOST if we were ever actually joined,
- * fails any active download (it can't be completed without the Tracker)
- * and aborts every active upload session (done here rather than relying on
- * upload_run_timers to notice, since that would add a detection-latency
- * window), and schedules the next reconnect attempt via backoff. */
+/* Dỡ bỏ kênh điều khiển khi gặp bất kỳ lỗi hay mất kết nối nào (lỗi
+ * socket, EOF, CRC sai, PEER_SILENCE_TIMEOUT, JOIN thất bại): đóng fd,
+ * báo lỗi NOT_CONNECTED cho mọi lệnh còn đang chờ trong hàng đợi, in
+ * TRACKER_LOST nếu trước đó đã từng JOIN thành công, báo lỗi phiên tải
+ * đang chạy (nếu có, vì không thể hoàn tất khi thiếu Tracker) và huỷ mọi
+ * phiên upload đang chạy (làm luôn ở đây thay vì đợi upload_run_timers tự
+ * phát hiện, vì chờ như vậy sẽ tạo ra 1 khoảng trễ phát hiện không cần
+ * thiết), rồi lên lịch lần thử reconnect tiếp theo theo backoff. */
 void link_handle_disconnect(peer_ctx_t *ctx, long now) {
     link_ctx_t *lk = &ctx->link;
     if (lk->fd >= 0) { close(lk->fd); lk->fd = -1; }
@@ -610,8 +615,9 @@ void link_handle_disconnect(peer_ctx_t *ctx, long now) {
         printf("TRACKER_LOST\n");
     }
     download_on_tracker_lost(ctx);
-    /* upload sessions: handled by upload_run_timers noticing the link is
-     * gone would be fragile; instead abort any active uploads here. */
+    /* các phiên upload: dựa vào upload_run_timers tự nhận ra link đã mất
+     * sẽ không chắc chắn (có độ trễ); thay vào đó huỷ thẳng mọi upload
+     * đang chạy ngay tại đây. */
     for (int i = 0; i < SESSIONS_PER_SOURCE; i++) {
         if (ctx->uploads[i].in_use) {
             printf("SENT_ABORTED tid=%u reason=TRACKER_LOST\n", ctx->uploads[i].tid);
@@ -637,14 +643,13 @@ void link_flush_blocking(peer_ctx_t *ctx, int timeout_ms) {
     }
 }
 
-/* Periodic tick for the control link (called every PEER_TICK): while READY,
- * sends a keepalive PING if neither direction has had activity for
- * PING_INTERVAL, and disconnects if the Tracker has been silent for
- * PEER_SILENCE_TIMEOUT (no PONG/other traffic -- the Tracker is presumed
- * dead or unreachable); while DISCONNECTED, fires the next reconnect
- * attempt once its scheduled backoff time has passed (name_taken_retry is
- * just a flag cleared here, both branches currently do the same
- * link_begin_connect call). */
+/* Nhịp định kỳ của kênh điều khiển (gọi mỗi PEER_TICK): lúc READY, gửi 1
+ * PING giữ kết nối nếu cả 2 chiều đều im lặng quá PING_INTERVAL, và ngắt
+ * kết nối nếu Tracker im lặng quá PEER_SILENCE_TIMEOUT (không có
+ * PONG/dữ liệu gì khác -- coi như Tracker đã chết hoặc không với tới
+ * được); lúc DISCONNECTED, bắn lần thử reconnect tiếp theo khi đã tới giờ
+ * hẹn theo backoff (name_taken_retry chỉ là 1 cờ được xoá ở đây, cả 2
+ * nhánh hiện tại đều gọi cùng 1 hàm link_begin_connect). */
 void link_run_timers(peer_ctx_t *ctx, long now) {
     link_ctx_t *lk = &ctx->link;
     if (lk->state == LINK_READY) {

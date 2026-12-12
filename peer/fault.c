@@ -1,16 +1,16 @@
-/* peer/fault.c — see fault.h. */
+/* peer/fault.c — xem fault.h. */
 #include "fault.h"
 #include <stdlib.h>
 #include <string.h>
 
-/* Zeroes all fault options: no drops/corruption/delay/close by default. */
+/* Xoá trắng mọi tuỳ chọn fault: mặc định không rớt/hỏng/trễ/đóng kênh gì cả. */
 void fault_init(fault_opts_t *f) {
     memset(f, 0, sizeof *f);
 }
 
-/* Helper for the common "--flag=<int>" argument shape: if arg starts with
- * prefix, parses the remainder as an int into *out and returns 1; otherwise
- * leaves *out untouched and returns 0. */
+/* Hàm phụ cho dạng tham số phổ biến "--flag=<số nguyên>": nếu arg bắt đầu
+ * bằng prefix thì đọc phần còn lại thành số nguyên vào *out và trả về 1;
+ * ngược lại để nguyên *out và trả về 0. */
 static int parse_prefixed_int(const char *arg, const char *prefix, int *out) {
     size_t plen = strlen(prefix);
     if (strncmp(arg, prefix, plen) != 0) return 0;
@@ -18,11 +18,11 @@ static int parse_prefixed_int(const char *arg, const char *prefix, int *out) {
     return 1;
 }
 
-/* Recognizes one --fault-* CLI argument and fills the corresponding field.
- * --fault-drop= takes a comma-separated list of chunk ids (first send of
- * each is silently dropped); the rest take a single int. Returns 0 (and
- * leaves f untouched) for anything else so main.c can fall through to its
- * own usage error. */
+/* Nhận diện 1 tham số dòng lệnh --fault-* và điền vào field tương ứng của f.
+ * --fault-drop= nhận 1 danh sách chunk id cách nhau bởi dấu phẩy (lần gửi
+ * đầu của mỗi chunk đó sẽ bị âm thầm không gửi); các tuỳ chọn còn lại nhận
+ * 1 số nguyên duy nhất. Trả về 0 (và không đụng tới f) với bất kỳ thứ gì
+ * khác, để main.c tự rơi xuống nhánh báo lỗi usage của riêng nó. */
 int fault_parse_arg(fault_opts_t *f, const char *arg) {
     if (strncmp(arg, "--fault-drop=", 13) == 0) {
         const char *p = arg + 13;
@@ -48,14 +48,16 @@ int fault_parse_arg(fault_opts_t *f, const char *arg) {
     return 0;
 }
 
-/* Caller is expected to only act on this for a chunk's *first* send
- * (checked via chunk_retries == 0 at the call site in upload.c), so a
- * dropped chunk still gets through once resent. */
+/* Nơi gọi hàm này chỉ nên áp dụng kết quả cho lần gửi *đầu tiên* của 1
+ * chunk (kiểm tra qua chunk_retries == 0 ở nơi gọi trong upload.c), nên 1
+ * chunk bị rớt vẫn sẽ tới nơi khi được gửi lại. */
 int fault_should_drop(const fault_opts_t *f, uint32_t chunk_id) {
     for (int i = 0; i < f->drop_count; i++) if (f->drop_chunks[i] == chunk_id) return 1;
     return 0;
 }
 
+/* Đúng nếu chunk_id là chunk duy nhất bị cố ý làm hỏng CRC (chỉ áp dụng
+ * lần gửi đầu, giống fault_should_drop). */
 int fault_should_corrupt(const fault_opts_t *f, uint32_t chunk_id) {
     return f->has_corrupt && f->corrupt_chunk == chunk_id;
 }

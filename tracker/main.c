@@ -1,6 +1,6 @@
-/* tracker/main.c — argument parsing, signal handling, and the single-
- * threaded poll() main loop (SPEC 7.1). Tracker uses no pthread and no
- * mutex; everything here runs in one thread.
+/* tracker/main.c — phân tích tham số dòng lệnh, xử lý tín hiệu, và vòng
+ * lặp chính dùng poll() 1 luồng duy nhất (SPEC 7.1). Tracker không dùng
+ * pthread, không dùng mutex; mọi thứ ở đây chạy trên 1 luồng duy nhất.
  */
 #include "handlers.h"
 #include "util.h"
@@ -19,15 +19,15 @@
 
 static volatile sig_atomic_t g_stop = 0;
 
-/* SIGINT/SIGTERM handler: only sets a flag (async-signal-safe) so the main
- * poll() loop can exit cleanly on its next iteration instead of tearing down
- * state from inside a signal handler. */
+/* Bộ xử lý SIGINT/SIGTERM: chỉ đặt 1 cờ (an toàn trong signal handler) để
+ * vòng lặp poll() chính tự thoát sạch ở lượt lặp kế tiếp, thay vì dọn dẹp
+ * trạng thái ngay từ trong signal handler (không an toàn). */
 static void on_signal(int sig) { (void)sig; g_stop = 1; }
 
-/* Creates, binds, and listens on a TCP socket for `port`, sets SO_REUSEADDR
- * (so a quick restart isn't blocked by TIME_WAIT) and non-blocking mode.
- * Returns 0 and writes the fd to *out_fd on success, -1 on any failure
- * (socket/bind/listen all close the fd before returning). */
+/* Tạo, bind, và listen 1 socket TCP ở cổng `port`, bật SO_REUSEADDR (để
+ * khởi động lại nhanh không bị chặn bởi TIME_WAIT) và chế độ non-blocking.
+ * Trả 0 và ghi fd vào *out_fd nếu thành công, -1 nếu có lỗi bất kỳ
+ * (socket/bind/listen đều tự đóng fd trước khi trả về lỗi). */
 static int make_listen_socket(int port, int *out_fd) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -45,8 +45,8 @@ static int make_listen_socket(int port, int *out_fd) {
     return 0;
 }
 
-/* Reads as many bytes as available (up to READ_BURST reads) from fd into
- * conn's receive buffer and dispatches every complete frame found. */
+/* Đọc được bao nhiêu byte có sẵn từ fd (tối đa READ_BURST lần đọc) vào
+ * buffer nhận của conn, và phân phối mọi frame hoàn chỉnh tìm được. */
 static void drain_frames(tracker_ctx_t *ctx, int idx, int is_data, long now) {
     conn_t *c = &ctx->conns.conns[idx];
     for (;;) {
@@ -57,9 +57,9 @@ static void drain_frames(tracker_ctx_t *ctx, int idx, int is_data, long now) {
         if (r == 0) break;
         if (r < 0) {
             tracker_begin_close(ctx, idx, now);
-            /* still enqueue the ERR even though begin_close already marks
-             * the conn for close, replicating the splitter-detected errors
-             * (magic/version/type/length/partial timeout). */
+            /* vẫn đưa ERR vào hàng đợi dù begin_close đã đánh dấu đóng conn
+             * rồi, để phản ánh đúng các lỗi mà bộ tách frame phát hiện
+             * (magic/version/type/length sai, hoặc hết giờ frame gửi dở). */
             {
                 uint8_t ebuf[2+1+32];
                 size_t off = 0; put_u16(ebuf, (uint16_t)err); off = 2;
@@ -70,10 +70,10 @@ static void drain_frames(tracker_ctx_t *ctx, int idx, int is_data, long now) {
             }
             return;
         }
-        /* CRC32 check (SPEC 3.3): every frame the Tracker processes itself
-         * (control commands and DATA_JOIN) is checked; relayed data frames
-         * (CHUNK/ACK/NACK/REQ_RANGE/DONE on an already-matched DATA conn)
-         * are forwarded byte-for-byte without recomputing CRC. */
+        /* Kiểm tra CRC32 (SPEC 3.3): mọi frame mà Tracker tự xử lý (lệnh
+         * điều khiển và DATA_JOIN) đều được kiểm tra; các frame dữ liệu
+         * được relay (CHUNK/ACK/NACK/REQ_RANGE/DONE trên 1 conn DATA đã
+         * ghép cặp) chỉ chuyển tiếp nguyên byte, không tính lại CRC. */
         int is_relay_frame = (c->kind == CONN_DATA && hdr.type != MSG_DATA_JOIN);
         if (!is_relay_frame) {
             uint32_t actual = hdr.length ? crc32_compute(payload, hdr.length) : 0;
@@ -96,25 +96,26 @@ static void drain_frames(tracker_ctx_t *ctx, int idx, int is_data, long now) {
     }
 }
 
-/* Reads as many bytes as available (up to READ_BURST reads) from fd into
- * conn's receive buffer and dispatches every complete frame found. Frames
- * are drained after every individual read(), not only once at the end:
- * a data connection can carry many back-to-back full-size CHUNK frames,
- * and RECV_BUF only holds a handful of them, so waiting until the whole
- * burst finished before extracting would overflow the buffer. */
+/* Đọc được bao nhiêu byte có sẵn từ fd (tối đa READ_BURST lần đọc) vào
+ * buffer nhận của conn, và phân phối mọi frame hoàn chỉnh tìm được. Frame
+ * được "rút" ra sau MỖI lần read() riêng lẻ, không phải chỉ 1 lần ở cuối:
+ * 1 kết nối dữ liệu có thể mang rất nhiều frame CHUNK cỡ lớn liên tiếp
+ * nhau, mà RECV_BUF chỉ chứa được vài frame, nên nếu đợi đọc hết cả đợt
+ * (burst) rồi mới rút frame thì buffer sẽ bị tràn. */
 static void service_readable(tracker_ctx_t *ctx, int idx, int is_data, long now) {
     for (int burst = 0; burst < READ_BURST; burst++) {
         conn_t *c = &ctx->conns.conns[idx];
         ssize_t n = recvbuf_read_fd(&c->rb, c->fd);
         if (n > 0) {
-            /* appended in place by recvbuf_read_fd */
+            /* đã được recvbuf_read_fd tự nối thêm vào buffer */
         } else if (n == 0) {
             tracker_begin_close(ctx, idx, now);
             return;
         } else if (n == -2) {
-            /* buffer already full with no complete frame extractable: a
-             * conforming peer never causes this (RECV_BUF fits one max
-             * frame), so treat it as a protocol violation. */
+            /* buffer đã đầy mà vẫn không rút được 1 frame hoàn chỉnh nào:
+             * 1 peer tuân thủ đúng giao thức không bao giờ gây ra tình
+             * huống này (RECV_BUF đủ chỗ cho 1 frame lớn nhất), nên coi đây
+             * là vi phạm giao thức. */
             tracker_begin_close(ctx, idx, now);
             return;
         } else {
@@ -128,10 +129,10 @@ static void service_readable(tracker_ctx_t *ctx, int idx, int is_data, long now)
     }
 }
 
-/* Called when poll() reports POLLOUT for idx: attempts to drain as much of
- * the conn's queued send buffer as the socket will currently accept. A
- * send() error other than EAGAIN/EWOULDBLOCK/EINTR means the peer is gone,
- * so the conn is scheduled for close. */
+/* Được gọi khi poll() báo POLLOUT cho idx: cố gắng gửi đi càng nhiều càng
+ * tốt phần dữ liệu đang chờ trong hàng đợi gửi của conn, tới mức socket
+ * còn chấp nhận được ngay lúc này. Lỗi send() khác EAGAIN/EWOULDBLOCK/
+ * EINTR nghĩa là phía bên kia đã biến mất, nên conn được lên lịch đóng. */
 static void service_writable(tracker_ctx_t *ctx, int idx) {
     conn_t *c = &ctx->conns.conns[idx];
     const uint8_t *data = bq_data(&c->sendq);
@@ -145,11 +146,16 @@ static void service_writable(tracker_ctx_t *ctx, int idx) {
     }
 }
 
+/* Điểm vào chương trình Tracker: parse tham số, mở socket lắng nghe, rồi
+ * chạy vòng lặp poll() chính cho tới khi nhận SIGINT/SIGTERM. Mỗi lượt
+ * lặp: dựng mảng pollfd -> poll() -> accept() kết nối mới -> xử lý sự
+ * kiện đọc/ghi trên từng conn (2 lượt, control trước data) -> chạy các
+ * timer định kỳ (tracker_run_timers) -> dọn các conn đã pending_close. */
 int main(int argc, char **argv) {
     int port = 9000;
     int max_conn = MAX_CONN;
 
-    /* Minimal manual argv parsing: --port and --max-conn, both optional. */
+    /* Tự phân tích argv tối giản: --port và --max-conn, cả 2 đều không bắt buộc. */
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--port") == 0 && i + 1 < argc) {
             port = atoi(argv[++i]);
@@ -191,12 +197,13 @@ int main(int argc, char **argv) {
         pfds[nfds].events = POLLIN;
         nfds++;
 
-        /* Build the pollfd array for this iteration from the live conn
-         * table. conn_for_pfd maps a pfds[] slot back to its conn index so
-         * the event-processing loop below can find the conn_t again.
-         * Per-conn event mask: POLLIN only if not paused (backpressure) and
-         * not already pending_close (except to drain trailing bytes), and
-         * POLLOUT only if there is queued data to send. */
+        /* Dựng mảng pollfd cho lượt lặp này từ bảng kết nối đang sống.
+         * conn_for_pfd ánh xạ ngược từ 1 slot trong pfds[] về chỉ số conn
+         * tương ứng, để vòng lặp xử lý sự kiện bên dưới tìm lại được
+         * conn_t. Cờ sự kiện cho mỗi conn: chỉ bật POLLIN nếu không bị
+         * paused (backpressure) và chưa pending_close (trừ trường hợp cần
+         * đọc nốt vài byte còn sót), và chỉ bật POLLOUT nếu còn dữ liệu
+         * trong hàng đợi gửi. */
         int limit = max_conn < MAX_CONN ? max_conn : MAX_CONN;
         int conn_for_pfd[MAX_CONN + 1];
         conn_for_pfd[0] = -1;
@@ -205,9 +212,9 @@ int main(int argc, char **argv) {
             if (!c->in_use) continue;
             short events = 0;
             if (!c->paused && !c->pending_close) events |= POLLIN;
-            if (c->pending_close) events |= POLLIN; /* drain any trailing bytes harmlessly */
+            if (c->pending_close) events |= POLLIN; /* đọc nốt byte còn sót, vô hại */
             if (bq_size(&c->sendq) > 0) events |= POLLOUT;
-            if (events == 0) events = POLLIN; /* always watch for errors/HUP */
+            if (events == 0) events = POLLIN; /* luôn theo dõi để bắt lỗi/HUP */
             pfds[nfds].fd = c->fd;
             pfds[nfds].events = events;
             conn_for_pfd[nfds] = i;
@@ -222,8 +229,8 @@ int main(int argc, char **argv) {
         now = now_ms();
 
         if (pfds[0].revents & POLLIN) {
-            /* Drain every pending connection in the accept backlog this
-             * iteration (not just one), stopping once accept() would block. */
+            /* Nhận hết mọi kết nối đang chờ trong accept backlog ở lượt
+             * lặp này (không chỉ 1 cái), dừng lại khi accept() sẽ chặn. */
             for (;;) {
                 struct sockaddr_in cliaddr; socklen_t clilen = sizeof cliaddr;
                 int fd = accept(listen_fd, (struct sockaddr *)&cliaddr, &clilen);
@@ -244,14 +251,14 @@ int main(int argc, char **argv) {
             }
         }
 
-        /* Two passes: CONTROL/NEW conns before DATA conns. This matters
-         * when a session finishes right as the downloader closes its data
-         * channels (SPEC 7.6 step 4): its final OK/ERR arrives on the
-         * control channel at essentially the same moment as the data
-         * channels' EOF. Processing control events first lets the session
-         * be closed via the normal OK/ERR path before the data-channel
-         * closures are seen, so they are harmlessly ignored (session no
-         * longer in_use) instead of being mistaken for CHANNEL_LOST. */
+        /* Chia 2 lượt: xử lý conn CONTROL/NEW trước, conn DATA sau. Điều
+         * này quan trọng khi 1 phiên vừa kết thúc đúng lúc người tải đóng
+         * các kênh dữ liệu của nó (SPEC 7.6 bước 4): OK/ERR cuối cùng tới
+         * trên kênh điều khiển gần như cùng lúc với EOF của các kênh dữ
+         * liệu. Xử lý sự kiện điều khiển trước cho phép phiên được đóng
+         * theo đúng đường OK/ERR bình thường trước khi thấy các kênh dữ
+         * liệu đóng, nên các đóng đó được bỏ qua vô hại (phiên đã not
+         * in_use) thay vì bị hiểu nhầm thành CHANNEL_LOST. */
         for (int pass = 0; pass < 2; pass++) {
         for (int p = 1; p < nfds; p++) {
             int idx = conn_for_pfd[p];
@@ -283,7 +290,8 @@ int main(int argc, char **argv) {
         }
     }
 
-    /* Shutdown: close every live socket and the listener before exiting. */
+    /* Tắt chương trình: đóng mọi socket còn sống và socket lắng nghe trước
+     * khi thoát. */
     for (int i = 0; i < max_conn; i++) {
         if (ctx.conns.conns[i].in_use) close(ctx.conns.conns[i].fd);
     }

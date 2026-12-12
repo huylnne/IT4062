@@ -1,5 +1,5 @@
-/* peer/upload.c — source (upload) session: sequential pread + incremental
- * SHA-256, per-channel send window, retransmission (SPEC 7.5).
+/* peer/upload.c — phiên gửi file (vai trò nguồn): pread tuần tự + SHA-256
+ * tính dần, cửa sổ gửi riêng cho từng kênh, gửi lại khi lỗi (SPEC 7.5).
  */
 #include "upload.h"
 #include "link.h"
@@ -26,34 +26,35 @@ void upload_init(peer_ctx_t *ctx) {
     memset(ctx->uploads, 0, sizeof ctx->uploads);
 }
 
-/* Number of upload sessions currently in use; used by main.c's
- * --exit-when-idle check. */
+/* Số phiên upload đang dùng; main.c dùng để kiểm tra điều kiện
+ * --exit-when-idle. */
 int upload_count_active(peer_ctx_t *ctx) {
     int n = 0;
     for (int i = 0; i < SESSIONS_PER_SOURCE; i++) if (ctx->uploads[i].in_use) n++;
     return n;
 }
 
-/* True if some active upload session has this transfer id; lets link.c
- * route a control-channel session event to upload.c vs download.c without
- * either module needing to know about the other's session table layout. */
+/* Đúng nếu có phiên upload nào đang hoạt động mang đúng transfer id này;
+ * nhờ vậy link.c định tuyến 1 sự kiện phiên trên kênh điều khiển tới
+ * upload.c hay download.c mà không cần module nào biết cấu trúc bảng phiên
+ * của module kia. */
 int upload_owns_tid(peer_ctx_t *ctx, uint32_t tid) {
     for (int i = 0; i < SESSIONS_PER_SOURCE; i++)
         if (ctx->uploads[i].in_use && ctx->uploads[i].tid == tid) return 1;
     return 0;
 }
 
-/* Looks up the in-use upload session owning transfer id `tid`, or NULL. */
+/* Tìm phiên upload đang dùng mang transfer id `tid`, trả về NULL nếu không có. */
 static upload_session_t *find_by_tid(peer_ctx_t *ctx, uint32_t tid) {
     for (int i = 0; i < SESSIONS_PER_SOURCE; i++)
         if (ctx->uploads[i].in_use && ctx->uploads[i].tid == tid) return &ctx->uploads[i];
     return NULL;
 }
 
-/* Opens a non-blocking TCP connection to the Tracker's data port (same
- * host/port as the control link; the Tracker multiplexes by MSG_DATA_JOIN
- * payload). Accepts a dotted IP or hostname. Returns the fd (possibly still
- * connecting) or -1 on failure. */
+/* Mở 1 kết nối TCP non-blocking tới cổng data của Tracker (cùng host/port
+ * với kênh điều khiển; Tracker tự phân biệt nhờ payload của MSG_DATA_JOIN).
+ * Nhận cả địa chỉ IP dạng chấm lẫn hostname. Trả về fd (có thể vẫn đang kết
+ * nối dở) hoặc -1 nếu thất bại. */
 static int connect_data(const char *host, int port) {
     int fd = socket(AF_INET, SOCK_STREAM, 0);
     if (fd < 0) return -1;
@@ -73,8 +74,8 @@ static int connect_data(const char *host, int port) {
     return -1;
 }
 
-/* Builds one protocol frame (header + optional payload, CRC32 over the
- * payload) and appends its bytes to channel ch's outbound send queue. */
+/* Đóng gói 1 frame giao thức (header + payload tuỳ chọn, CRC32 tính trên
+ * payload) rồi nối byte của nó vào cuối hàng đợi gửi của kênh ch. */
 static void enqueue_ch_frame(upload_channel_t *ch, uint8_t type, uint8_t flags,
                              uint32_t tid, uint32_t cid, const uint8_t *payload, size_t len) {
     uint8_t hdrbuf[HEADER_LEN];
@@ -87,9 +88,9 @@ static void enqueue_ch_frame(upload_channel_t *ch, uint8_t type, uint8_t flags,
     if (len) bq_append(&ch->sendq, payload, len);
 }
 
-/* Closes all of a finished/aborted upload session's data-channel sockets
- * and the source file, frees its per-chunk tracking arrays, and zeroes the
- * slot so it can be reused by a later upload_on_send_req. */
+/* Đóng hết socket kênh dữ liệu và file nguồn của 1 phiên upload đã xong/bị
+ * huỷ, giải phóng các mảng theo dõi từng chunk, rồi xoá trắng slot để lần
+ * sau upload_on_send_req có thể dùng lại. */
 static void teardown(upload_session_t *s) {
     for (int c = 0; c < s->streams; c++) {
         if (s->ch[c].fd >= 0) close(s->ch[c].fd);
@@ -102,26 +103,25 @@ static void teardown(upload_session_t *s) {
     memset(s, 0, sizeof *s);
 }
 
-/* Emits the STATS line summarizing one upload session's lifetime counters,
- * printed right before any terminal SENT_OK/SENT_ABORTED line. */
+/* In dòng STATS tóm tắt các bộ đếm trong suốt đời 1 phiên upload, luôn in
+ * ngay trước dòng kết thúc SENT_OK/SENT_ABORTED. */
 static void print_stats(upload_session_t *s) {
     printf("STATS role=source tid=%u chunks=%u sent=%ld resent=%ld max_inflight=%ld\n",
            s->tid, s->total_chunks, s->sent_frames, s->resent_frames, s->max_inflight_seen);
 }
 
-/* Handles the Tracker's SEND_REQ: validates that the requested file/size/
- * chunk-count still matches what's actually shared, opens the file, and
- * starts connecting the `streams` data channels. Replies ERR directly on
- * the control link for any validation/open failure (no session created in
- * that case). Allocation of a free session slot assumes the Tracker itself
- * enforces the SESSIONS_PER_SOURCE cap, so running out of slots here is not
- * expected in normal operation. */
+/* Xử lý SEND_REQ từ Tracker: kiểm tra file/size/số chunk yêu cầu còn khớp
+ * với những gì đang thực sự chia sẻ, mở file, rồi bắt đầu kết nối `streams`
+ * kênh dữ liệu. Nếu kiểm tra/mở file thất bại thì trả ERR thẳng trên kênh
+ * điều khiển (không tạo phiên trong trường hợp đó). Việc cấp 1 slot phiên
+ * trống dựa trên giả định Tracker đã tự giới hạn K=SESSIONS_PER_SOURCE
+ * rồi, nên hết slot ở đây không phải tình huống bình thường. */
 void upload_on_send_req(peer_ctx_t *ctx, uint32_t tid, const char *requester, size_t requester_len,
                          const char *filename, size_t filename_len, uint64_t size,
                          uint32_t total_chunks, uint8_t streams, uint32_t token) {
     upload_session_t *s = NULL;
     for (int i = 0; i < SESSIONS_PER_SOURCE; i++) if (!ctx->uploads[i].in_use) { s = &ctx->uploads[i]; break; }
-    if (!s) return; /* tracker enforces SESSIONS_PER_SOURCE; nothing sane to do */
+    if (!s) return; /* Tracker đã tự giới hạn SESSIONS_PER_SOURCE; không có gì hợp lý để làm thêm */
 
     share_entry_t *e = shares_find(&ctx->shares, filename, filename_len);
     uint64_t expect_total = chunk_count_for_size(size);
@@ -160,8 +160,8 @@ void upload_on_send_req(peer_ctx_t *ctx, uint32_t tid, const char *requester, si
            tid, (int)filename_len, filename, (int)requester_len, requester, streams);
 }
 
-/* Tracker confirmed the sink received and verified the whole file: print
- * the final stats/SENT_OK lines and release the session. */
+/* Tracker xác nhận bên nhận đã nhận và kiểm tra xong toàn bộ file: in dòng
+ * stats/SENT_OK cuối cùng rồi giải phóng phiên. */
 void upload_on_session_ok(peer_ctx_t *ctx, uint32_t tid) {
     upload_session_t *s = find_by_tid(ctx, tid);
     if (!s) return;
@@ -170,9 +170,9 @@ void upload_on_session_ok(peer_ctx_t *ctx, uint32_t tid) {
     teardown(s);
 }
 
-/* Tracker reported the transfer failed (sink-side error, e.g. hash mismatch
- * or sink-detected timeout): print stats/SENT_ABORTED with the given reason
- * and release the session. */
+/* Tracker báo phiên thất bại (lỗi phía bên nhận, vd sai hash hoặc bên nhận
+ * tự phát hiện hết giờ): in stats/SENT_ABORTED kèm lý do rồi giải phóng
+ * phiên. */
 void upload_on_session_err(peer_ctx_t *ctx, uint32_t tid, uint16_t code) {
     upload_session_t *s = find_by_tid(ctx, tid);
     if (!s) return;
@@ -181,9 +181,9 @@ void upload_on_session_err(peer_ctx_t *ctx, uint32_t tid, uint16_t code) {
     teardown(s);
 }
 
-/* Tracker/requester explicitly cancelled this transfer (reason 0 means
- * plain CANCELLED rather than an error code); print stats/SENT_ABORTED and
- * release the session. */
+/* Tracker/requester chủ động huỷ phiên này (reason = 0 nghĩa là CANCELLED
+ * đơn thuần, không phải mã lỗi nào); in stats/SENT_ABORTED rồi giải phóng
+ * phiên. */
 void upload_on_abort(peer_ctx_t *ctx, uint32_t tid, uint16_t reason) {
     upload_session_t *s = find_by_tid(ctx, tid);
     if (!s) return;
@@ -193,26 +193,27 @@ void upload_on_abort(peer_ctx_t *ctx, uint32_t tid, uint16_t reason) {
     teardown(s);
 }
 
-/* Source-side decision to give up on a session (e.g. retry limit hit, local
- * file I/O error, channel lost): notifies the Tracker with MSG_ERR so it
- * can inform the sink, then tears the session down locally. Unlike
- * upload_on_session_err/_abort, this path originates here rather than being
- * reported by the Tracker. */
+/* Quyết định bỏ cuộc của chính phía nguồn (vd hết số lần gửi lại cho phép,
+ * lỗi đọc file cục bộ, mất kênh dữ liệu): báo cho Tracker bằng MSG_ERR để
+ * Tracker báo tiếp cho bên nhận, rồi tự dọn phiên cục bộ. Khác với
+ * upload_on_session_err/_abort (do Tracker báo xuống), nhánh này tự phát
+ * sinh ngay tại đây. */
 static void abort_local(peer_ctx_t *ctx, upload_session_t *s, uint16_t code) {
     uint8_t buf[2]; put_u16(buf, code);
     link_send_frame(ctx, MSG_ERR, 0, s->tid, buf, 2);
-    /* Best-effort: give the ERR a head start over our own data channels'
-     * EOF, see link_flush_blocking's doc comment. */
+    /* Cố gắng hết sức (không đảm bảo 100%): cho ERR cơ hội gửi đi trước khi
+     * các kênh dữ liệu của chính mình bị đóng (EOF), xem comment của
+     * link_flush_blocking. */
     link_flush_blocking(ctx, 200);
     print_stats(s);
     printf("SENT_ABORTED tid=%u reason=%s\n", s->tid, err_code_name(code));
     teardown(s);
 }
 
-/* Re-reads chunk k from disk and re-sends it on its owning channel (channel
- * = k % streams, fixed for the chunk's whole lifetime), bumping its retry
- * counter. Aborts the session with ERR_TIMEOUT once MAX_RETRIES is
- * exceeded, since further resends are assumed futile. */
+/* Đọc lại chunk k từ đĩa rồi gửi lại trên đúng kênh của nó (kênh = k %
+ * streams, cố định suốt vòng đời chunk), tăng bộ đếm số lần gửi lại. Huỷ
+ * phiên với ERR_TIMEOUT nếu vượt quá MAX_RETRIES, vì lúc đó coi như gửi
+ * lại thêm cũng vô ích. */
 static void resend_chunk(peer_ctx_t *ctx, upload_session_t *s, uint32_t k, long now) {
     int c = (int)(k % (uint32_t)s->streams);
     s->chunk_retries[k]++;
@@ -225,11 +226,11 @@ static void resend_chunk(peer_ctx_t *ctx, upload_session_t *s, uint32_t k, long 
     uint8_t buf[CHUNK_SIZE];
     ssize_t n = pread(s->fd_file, buf, len, (off_t)k * CHUNK_SIZE);
     if (n != (ssize_t)len) { abort_local(ctx, s, ERR_FILE_IO); return; }
-    /* crc32 must cover the plaintext (what the receiver will decrypt back
-     * to), not the ciphertext, so compute it before cipher_xor — same
-     * convention as try_send_pending below. Can't use enqueue_ch_frame
-     * here since it would crc32 whatever bytes it's handed, i.e. the
-     * already-encrypted ones. */
+    /* crc32 phải tính trên bản rõ (đúng dữ liệu bên nhận sẽ giải mã ra),
+     * không phải bản mã hoá, nên phải tính crc32 trước khi gọi cipher_xor
+     * — theo đúng quy ước như try_send_pending bên dưới. Không dùng được
+     * enqueue_ch_frame ở đây vì nó sẽ tính crc32 trên bất kỳ byte nào được
+     * đưa vào, tức là bản đã mã hoá rồi. */
     uint32_t crc = crc32_compute(buf, len);
     if (ctx->data_key_len > 0) cipher_xor(ctx->data_key, ctx->data_key_len, s->tid, k, buf, len);
     upload_channel_t *ch = &s->ch[c];
@@ -244,20 +245,20 @@ static void resend_chunk(peer_ctx_t *ctx, upload_session_t *s, uint32_t k, long 
     s->sent_frames++; s->resent_frames++;
 }
 
-/* Drains channel c's read-ahead queue onto the wire, up to the smaller of
- * its equal-share quota (RWND_SLOTS/streams) and the peer-advertised rwnd
- * (or the --fault-fixed-window override), and while the outbound socket
- * buffer (sendq) stays under SOURCE_QUEUE_PAUSE. Also applies fault
- * injection (first-send corrupt/drop) per chunk. A DONE_MARKER entry means
- * "send the MSG_DONE for this channel"; it's always last and consumed once
- * reached. */
+/* Đẩy hàng đợi "đọc trước" của kênh c ra đường truyền, tối đa bằng số nhỏ
+ * hơn giữa phần chia đều của kênh (RWND_SLOTS/streams) và rwnd bên nhận
+ * báo về (hoặc giá trị ép bằng --fault-fixed-window), và chỉ khi hàng đợi
+ * gửi (sendq) còn dưới SOURCE_QUEUE_PAUSE. Cũng áp dụng mô phỏng lỗi (làm
+ * hỏng/rớt ở lần gửi đầu) cho từng chunk tại đây. 1 mục DONE_MARKER nghĩa
+ * là "gửi MSG_DONE cho kênh này"; nó luôn ở cuối hàng đợi và bị tiêu thụ
+ * khi gặp tới. */
 static void try_send_pending(peer_ctx_t *ctx, upload_session_t *s, int c, long now) {
     upload_channel_t *ch = &s->ch[c];
     if (!ch->joined) return;
     int quota = RWND_SLOTS / s->streams;
     uint32_t cap;
     if (ctx->fault.fixed_window > 0) {
-        /* PEER_FIXED_WINDOW (SPEC 8.3): ignore rwnd entirely. */
+        /* PEER_FIXED_WINDOW (SPEC 8.3): bỏ qua rwnd hoàn toàn. */
         cap = (uint32_t)ctx->fault.fixed_window;
         if (cap > (uint32_t)quota) cap = (uint32_t)quota;
     } else {
@@ -279,9 +280,10 @@ static void try_send_pending(peer_ctx_t *ctx, upload_session_t *s, int c, long n
         uint8_t buf[CHUNK_SIZE];
         ssize_t n = pread(s->fd_file, buf, len, (off_t)k * CHUNK_SIZE);
         if (n != (ssize_t)len) { abort_local(ctx, s, ERR_FILE_IO); return; }
-        /* crc32 is computed on the original bytes first (SPEC 8.3: "sau khi
-         * tính crc32, đảo một bit"), so a corrupted first send still carries
-         * the *original* crc32 and is thus detectable as corrupt by the sink. */
+        /* crc32 được tính trên byte gốc trước (đúng SPEC 8.3: "sau khi tính
+         * crc32, đảo một bit"), nên lần gửi đầu bị cố ý làm hỏng vẫn mang
+         * đúng crc32 *gốc* — nhờ vậy bên nhận phát hiện được là dữ liệu đã
+         * hỏng. */
         uint32_t crc = crc32_compute(buf, len);
         if (ctx->fault.has_corrupt && ctx->fault.corrupt_chunk == k && s->chunk_retries[k] == 0) {
             buf[0] ^= 0x01;
@@ -292,13 +294,13 @@ static void try_send_pending(peer_ctx_t *ctx, upload_session_t *s, int c, long n
         ch->inflight++;
         if (ch->inflight > s->max_inflight_seen) s->max_inflight_seen = ch->inflight;
         if (!dropped) {
-            /* Encrypt last, after the fault-corrupt flip above: crc stays
-             * the plaintext's (so a corrupted first send is still
-             * detectable after the receiver decrypts it back), and what
-             * actually goes on the wire is the ciphertext of whatever buf
-             * holds at this point (corrupted or not). No-op when no --key
-             * was given (data_key_len == 0), so plaintext behavior/tests
-             * are unaffected by default. */
+            /* Mã hoá sau cùng, sau khi đã cố ý làm hỏng (nếu có) ở trên:
+             * crc vẫn giữ nguyên giá trị của bản rõ (nên lần gửi đầu bị
+             * làm hỏng vẫn phát hiện được sau khi bên nhận giải mã), còn
+             * cái thực sự đi trên đường truyền là bản mã hoá của đúng nội
+             * dung buf lúc này (dù có bị làm hỏng hay không). Không làm gì
+             * (no-op) nếu không truyền --key (data_key_len == 0), nên hành
+             * vi/test với bản rõ mặc định không bị ảnh hưởng. */
             if (ctx->data_key_len > 0) cipher_xor(ctx->data_key, ctx->data_key_len, s->tid, k, buf, len);
             uint8_t hdrbuf[HEADER_LEN];
             frame_header_t h = {0};
@@ -312,25 +314,25 @@ static void try_send_pending(peer_ctx_t *ctx, upload_session_t *s, int c, long n
     }
 }
 
-/* Reads sequentially ahead of what's been queued per channel, feeding the
- * running SHA-256 of the whole file as it goes, so hashing never needs a
- * second pass over the file. Stalls the *entire* session (not just one
- * channel) once any channel's pending_chunks queue reaches
- * UPLOAD_READAHEAD_MAX, to bound memory use while still reading strictly in
- * chunk order (SPEC 7.5). Once every chunk has been queued, finalizes the
- * hash and appends a DONE_MARKER to every channel's queue. read_done==2 is
- * a distinct sentinel meaning "aborted due to a read error", not "finished". */
+/* Đọc trước tuần tự, đi trước phần đã nằm trong hàng đợi của từng kênh,
+ * đồng thời cập nhật dần SHA-256 của cả file ngay trong lúc đọc, nên không
+ * bao giờ cần đọc lại file lần 2 chỉ để tính hash. Dừng (stall) *toàn bộ*
+ * phiên (không chỉ 1 kênh) ngay khi hàng đợi pending_chunks của bất kỳ
+ * kênh nào chạm UPLOAD_READAHEAD_MAX, để giới hạn bộ nhớ dùng mà vẫn đọc
+ * đúng thứ tự chunk tăng dần (SPEC 7.5). Khi mọi chunk đã được xếp hàng
+ * xong, chốt hash và thêm 1 DONE_MARKER vào hàng đợi mỗi kênh. read_done==2
+ * là giá trị cờ riêng nghĩa là "huỷ vì lỗi đọc", khác với "đã đọc xong". */
 static void read_ahead(upload_session_t *s) {
     if (s->read_done) return;
     while (s->next_read_chunk < s->total_chunks) {
         int c = (int)(s->next_read_chunk % (uint32_t)s->streams);
-        if (s->ch[c].pending_count >= UPLOAD_READAHEAD_MAX) return; /* stall whole session, SPEC 7.5 */
+        if (s->ch[c].pending_count >= UPLOAD_READAHEAD_MAX) return; /* dừng cả phiên, SPEC 7.5 */
         uint32_t k = s->next_read_chunk;
         uint32_t len = (k == s->total_chunks - 1) ?
             (uint32_t)(s->size - (uint64_t)(s->total_chunks - 1) * CHUNK_SIZE) : CHUNK_SIZE;
         uint8_t buf[CHUNK_SIZE];
         ssize_t n = pread(s->fd_file, buf, len, (off_t)k * CHUNK_SIZE);
-        if (n != (ssize_t)len) { s->read_done = 2; return; } /* 2 = read error sentinel */
+        if (n != (ssize_t)len) { s->read_done = 2; return; } /* 2 = cờ báo lỗi đọc */
         sha256_update(&s->hash_ctx, buf, len);
         s->ch[c].pending_chunks[s->ch[c].pending_count++] = k;
         s->next_read_chunk++;
@@ -342,13 +344,13 @@ static void read_ahead(upload_session_t *s) {
     }
 }
 
-/* Dispatches one received frame on channel c of the sink's data connection:
- * MSG_OK marks the channel joined (so try_send_pending may start using it);
- * MSG_ERR means the sink gave up on the channel; MSG_ACK retires an
- * in-flight chunk (unless it's a bare FLAG_WINDOW_UPDATE); MSG_NACK and
- * MSG_REQ_RANGE both trigger immediate resends of still-in-flight chunks
- * (the latter covers a whole [first,last] range with a stride, used for
- * sparse loss reports). */
+/* Xử lý 1 frame nhận được trên kênh c của kết nối dữ liệu tới bên nhận:
+ * MSG_OK đánh dấu kênh đã joined (để try_send_pending có thể bắt đầu dùng
+ * nó); MSG_ERR nghĩa là bên nhận đã bỏ kênh này; MSG_ACK gỡ 1 chunk đang
+ * bay khỏi trạng thái inflight (trừ khi chỉ là FLAG_WINDOW_UPDATE đơn
+ * thuần); MSG_NACK và MSG_REQ_RANGE đều kích hoạt gửi lại ngay các chunk
+ * còn đang inflight (REQ_RANGE báo cả 1 khoảng [first,last] theo bước nhảy
+ * stride, dùng khi mất gói rải rác nhiều chunk). */
 static void handle_channel_frame(peer_ctx_t *ctx, upload_session_t *s, int c,
                                   const frame_header_t *hdr, const uint8_t *payload, long now) {
     upload_channel_t *ch = &s->ch[c];
@@ -381,11 +383,11 @@ static void handle_channel_frame(peer_ctx_t *ctx, upload_session_t *s, int c,
     }
 }
 
-/* Repeatedly extracts and dispatches complete frames already buffered in
- * channel c's recv_buf (recvbuf_extract returns 0 once none remain). A
- * framing/protocol error (r < 0) aborts the whole session as channel-lost,
- * since the stream is no longer parseable; bails out early if handling a
- * frame already tore the session down (s->in_use cleared). */
+/* Lặp lại việc tách và xử lý từng frame đã có sẵn trong recv_buf của kênh c
+ * (recvbuf_extract trả về 0 khi không còn frame nào). Lỗi định dạng/giao
+ * thức (r < 0) huỷ cả phiên với lý do mất kênh, vì từ đây không còn đọc
+ * hiểu được luồng byte nữa; thoát sớm nếu xử lý 1 frame đã lỡ huỷ phiên rồi
+ * (s->in_use bị xoá). */
 static void drain_channel_frames(peer_ctx_t *ctx, upload_session_t *s, int c, long now) {
     upload_channel_t *ch = &s->ch[c];
     for (;;) {
@@ -398,10 +400,10 @@ static void drain_channel_frames(peer_ctx_t *ctx, upload_session_t *s, int c, lo
     }
 }
 
-/* See tracker/main.c's drain_frames/service_readable split: frames must be
- * extracted after every individual read(), not only once at the end of
- * the burst, since a data channel can carry several full-size CHUNK
- * frames back to back and RECV_BUF only holds a handful of them. */
+/* Xem cách tách drain_frames/service_readable ở tracker/main.c: phải tách
+ * frame ra ngay sau MỖI lần read(), không phải chỉ 1 lần ở cuối đợt đọc,
+ * vì 1 kênh dữ liệu có thể mang liền mấy frame CHUNK kích thước đầy, mà
+ * RECV_BUF chỉ chứa được vài frame như vậy cùng lúc. */
 static void service_channel_readable(peer_ctx_t *ctx, upload_session_t *s, int c, long now) {
     for (int i = 0; i < READ_BURST; i++) {
         upload_channel_t *ch = &s->ch[c];
@@ -421,10 +423,10 @@ static void service_channel_readable(peer_ctx_t *ctx, upload_session_t *s, int c
     }
 }
 
-/* Handles POLLOUT on a channel's socket: if connect() was still pending,
- * checks SO_ERROR to see if it succeeded (closing the fd on failure, which
- * then shows up to the caller as fd == -1); otherwise pushes as much of the
- * send queue onto the socket as the kernel will currently accept. */
+/* Xử lý POLLOUT trên socket 1 kênh: nếu connect() vẫn đang chờ, kiểm tra
+ * SO_ERROR xem đã thành công chưa (đóng fd nếu thất bại, khi đó nơi gọi sẽ
+ * thấy fd == -1); nếu không thì đẩy ra socket càng nhiều dữ liệu trong
+ * hàng đợi gửi càng tốt, tuỳ kernel chấp nhận được bao nhiêu ngay lúc này. */
 static void service_channel_writable(upload_channel_t *ch) {
     if (ch->connecting) {
         int err = 0; socklen_t elen = sizeof err;
@@ -440,10 +442,10 @@ static void service_channel_writable(upload_channel_t *ch) {
     if (n > 0) bq_consume(&ch->sendq, (size_t)n);
 }
 
-/* Appends every active upload channel's fd to the main poll() loop's pfds
- * array, always watching for readability and additionally for writability
- * while connecting or with unsent bytes queued. Stops appending once cap
- * is reached rather than overflowing pfds. */
+/* Thêm fd của mọi kênh upload đang hoạt động vào mảng pfds của vòng lặp
+ * poll() chính, luôn theo dõi khả năng đọc, cộng thêm khả năng ghi khi
+ * đang kết nối dở hoặc còn byte chưa gửi hết. Dừng thêm khi chạm cap thay
+ * vì ghi tràn ra ngoài pfds. */
 void upload_collect_pollfds(peer_ctx_t *ctx, struct pollfd *pfds, int *n, int cap) {
     for (int i = 0; i < SESSIONS_PER_SOURCE; i++) {
         upload_session_t *s = &ctx->uploads[i];
@@ -461,11 +463,11 @@ void upload_collect_pollfds(peer_ctx_t *ctx, struct pollfd *pfds, int *n, int ca
     }
 }
 
-/* Main-loop dispatch for one ready fd: finds which upload session/channel
- * owns it and services it. A freshly-connected channel (connecting flag
- * clears after service_channel_writable's SO_ERROR check) immediately
- * enqueues its MSG_DATA_JOIN handshake (channel index + session token) so
- * the sink can associate this socket with the right transfer/channel. */
+/* Điểm vào từ vòng lặp chính cho 1 fd đã sẵn sàng: tìm phiên/kênh upload
+ * nào sở hữu fd đó rồi xử lý. 1 kênh vừa kết nối xong (cờ connecting vừa
+ * tắt sau khi service_channel_writable kiểm tra SO_ERROR) lập tức gửi bắt
+ * tay MSG_DATA_JOIN (số hiệu kênh + token phiên) để bên nhận biết socket
+ * này thuộc về đúng phiên/kênh nào. */
 void upload_on_fd_event(peer_ctx_t *ctx, int fd, short revents, long now) {
     for (int i = 0; i < SESSIONS_PER_SOURCE; i++) {
         upload_session_t *s = &ctx->uploads[i];
@@ -489,10 +491,10 @@ void upload_on_fd_event(peer_ctx_t *ctx, int fd, short revents, long now) {
     }
 }
 
-/* Per-tick upkeep for every active upload session: keep reading ahead,
- * flush whatever can now be sent per channel, and time out chunks that have
- * been in flight too long (CHUNK_ACK_TIMEOUT) by resending them. Also
- * implements --fault-close-channel for testing (SPEC 8.3). */
+/* Việc cần làm mỗi tick cho mọi phiên upload đang hoạt động: tiếp tục đọc
+ * trước, đẩy đi những gì mỗi kênh có thể gửi lúc này, và gửi lại các chunk
+ * đã bay quá lâu (quá CHUNK_ACK_TIMEOUT mà chưa ACK). Cũng là nơi hiện
+ * thực --fault-close-channel để test (SPEC 8.3). */
 void upload_run_timers(peer_ctx_t *ctx, long now) {
     for (int i = 0; i < SESSIONS_PER_SOURCE; i++) {
         upload_session_t *s = &ctx->uploads[i];
@@ -504,8 +506,8 @@ void upload_run_timers(peer_ctx_t *ctx, long now) {
             if (!s->in_use) break;
             upload_channel_t *ch = &s->ch[c];
             if (bq_size(&ch->sendq) > 0) {
-                /* channel backed up: don't time out chunks we simply
-                 * haven't managed to push onto the wire yet (SPEC 7.5). */
+                /* kênh đang tắc nghẽn: không tính hết giờ cho các chunk mà
+                 * ta đơn giản là chưa kịp đẩy ra đường truyền (SPEC 7.5). */
                 for (uint32_t k = (uint32_t)c; k < s->total_chunks; k += (uint32_t)s->streams) {
                     if (s->chunk_state[k] == CHUNK_INFLIGHT) s->chunk_sent_at[k] = now;
                 }
@@ -518,8 +520,8 @@ void upload_run_timers(peer_ctx_t *ctx, long now) {
                 }
             }
         }
-        /* fault-close-channel: after 10 CHUNK frames sent on the target
-         * channel, abruptly close its socket (SPEC 8.3). */
+        /* fault-close-channel: sau khi đã gửi đủ 10 frame CHUNK trên kênh
+         * mục tiêu, đột ngột đóng socket của nó (SPEC 8.3). */
         if (s->in_use && ctx->fault.has_close_channel) {
             int cc = ctx->fault.close_channel;
             if (cc >= 0 && cc < s->streams && s->ch[cc].fd >= 0 && s->sent_frames >= 10) {
@@ -531,7 +533,7 @@ void upload_run_timers(peer_ctx_t *ctx, long now) {
     }
 }
 
-/* Unused hook kept for interface symmetry with download.c; connect
- * progress for upload channels is instead handled inline in
- * upload_on_fd_event via service_channel_writable. */
+/* Hook không dùng tới, giữ lại chỉ để khớp giao diện với download.c; tiến
+ * trình connect() của kênh upload được xử lý ngay trong upload_on_fd_event
+ * qua service_channel_writable, không cần hàm riêng này. */
 void upload_on_connect_progress(peer_ctx_t *ctx, long now) { (void)ctx; (void)now; }

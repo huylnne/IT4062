@@ -1,42 +1,45 @@
-/* peer/link.h — the Peer's Tracker control-channel link: JOIN, the
- * pending-command FIFO, PING/PONG, disconnect detection and reconnect
- * with backoff (SPEC 7.4, 7.10).
+/* peer/link.h — kênh điều khiển (link) của Peer tới Tracker: JOIN, hàng
+ * đợi (FIFO) lệnh đang chờ trả lời, PING/PONG, phát hiện mất kết nối và
+ * reconnect kèm backoff (SPEC 7.4, 7.10).
  */
 #ifndef PEER_LINK_H
 #define PEER_LINK_H
 #include "peer_ctx.h"
 
-/* Parses HOST:PORT into link fields. Returns 0 on success, -1 on bad format. */
+/* Phân tích chuỗi HOST:PORT vào các trường của link. Trả về 0 nếu thành
+ * công, -1 nếu sai định dạng. */
 int link_parse_tracker_addr(link_ctx_t *lk, const char *hostport);
 
 void link_init(link_ctx_t *lk, const char *username);
 
-/* Blocking-ish first connect attempt used only at startup (SPEC 7.10
- * "Khởi động lần đầu"): tries connect+JOIN within CONNECT_TIMEOUT, waiting
- * synchronously (the rest of the program has not started yet). Returns 0
- * on success (state becomes READY), -1 on failure (caller must print to
- * stderr and exit(1)). */
+/* Lần kết nối đầu tiên, kiểu chờ đồng bộ (gần như blocking), chỉ dùng lúc
+ * khởi động (SPEC 7.10 "Khởi động lần đầu"): thử connect + JOIN trong thời
+ * hạn CONNECT_TIMEOUT, chờ đồng bộ (vì lúc này phần còn lại của chương
+ * trình chưa chạy). Trả về 0 nếu thành công (state chuyển thành READY),
+ * -1 nếu thất bại (nơi gọi phải in lỗi ra stderr rồi exit(1)). */
 int link_initial_connect(peer_ctx_t *ctx);
 
-/* Non-blocking variants used by the main loop once running. */
+/* Các biến thể non-blocking, dùng bởi vòng lặp chính khi chương trình đã
+ * chạy. */
 void link_begin_connect(peer_ctx_t *ctx, long now);
 int link_want_pollout(const link_ctx_t *lk);
 
-/* Call when poll() reports the link fd readable/writable/error. */
+/* Gọi khi poll() báo fd của link có thể đọc/ghi/có lỗi. */
 void link_on_readable(peer_ctx_t *ctx, long now);
 void link_on_writable(peer_ctx_t *ctx, long now);
 void link_on_error(peer_ctx_t *ctx, long now);
 
-/* Runs periodic checks: PING interval, PEER_SILENCE_TIMEOUT, reconnect
- * backoff due. Call every PEER_TICK. */
+/* Chạy các kiểm tra định kỳ: tới hạn gửi PING, PEER_SILENCE_TIMEOUT, tới
+ * giờ thử reconnect theo backoff. Gọi mỗi PEER_TICK. */
 void link_run_timers(peer_ctx_t *ctx, long now);
 
-/* Tears the link down (TRACKER_LOST path, SPEC 7.10) and schedules a
- * reconnect attempt. */
+/* Dỡ bỏ link (luồng xử lý TRACKER_LOST, SPEC 7.10) và lên lịch thử
+ * reconnect. */
 void link_handle_disconnect(peer_ctx_t *ctx, long now);
 
-/* ---- command senders: each enqueues the request frame and pushes a
- * pending_cmd_t so the reply can be matched to the right CLI output. ---- */
+/* ---- các hàm gửi lệnh: mỗi hàm đưa frame yêu cầu vào hàng đợi gửi và
+ * thêm 1 pending_cmd_t, để khi có trả lời thì khớp đúng với lệnh CLI nào
+ * đang chờ để in kết quả. ---- */
 int link_send_join(peer_ctx_t *ctx);
 int link_send_quit(peer_ctx_t *ctx);
 int link_send_share(peer_ctx_t *ctx, const char *path, const char *filename,
@@ -47,19 +50,20 @@ int link_send_search(peer_ctx_t *ctx, const char *keyword, size_t keyword_len);
 int link_send_get(peer_ctx_t *ctx, const char *owner, size_t owner_len,
                    const char *filename, size_t filename_len, uint8_t streams);
 int link_send_cancel(peer_ctx_t *ctx, uint32_t tid);
-/* Sends a raw control frame (used by download/upload for OK/ERR/CANCEL on
- * an active session, and by main.c for session-scoped frames). */
+/* Gửi 1 frame điều khiển thô (dùng bởi download/upload để gửi OK/ERR/CANCEL
+ * cho 1 phiên đang hoạt động, và bởi main.c cho các frame gắn với phiên). */
 int link_send_frame(peer_ctx_t *ctx, uint8_t type, uint8_t flags,
                      uint32_t tid, const uint8_t *payload, size_t len);
 
-/* Blocks (bounded by timeout_ms) until the control link's send queue has
- * fully drained to the socket, or the link dies. Used right before a
- * download/upload session closes its *data* channels, so a final OK/ERR
- * on the control channel has a much better chance of reaching the Tracker
- * before the data channels' EOF does (SPEC 7.6 step 4 / 7.8): the Tracker
- * would otherwise sometimes see the data-channel close first and mistake
- * a clean finish for CHANNEL_LOST. This is a best-effort mitigation, not
- * a protocol guarantee -- see NOTES.md. */
+/* Chờ (tối đa timeout_ms) cho tới khi hàng đợi gửi của kênh điều khiển đã
+ * đẩy hết xuống socket, hoặc link chết giữa chừng. Dùng ngay trước khi 1
+ * phiên tải/gửi đóng các kênh *dữ liệu* của nó, để thông điệp OK/ERR cuối
+ * cùng trên kênh điều khiển có cơ hội tốt hơn nhiều để tới Tracker trước
+ * khi EOF của kênh dữ liệu tới (SPEC 7.6 bước 4 / 7.8): nếu không, Tracker
+ * đôi khi sẽ thấy kênh dữ liệu đóng trước và hiểu nhầm 1 lần kết thúc bình
+ * thường thành CHANNEL_LOST. Đây chỉ là cách giảm thiểu rủi ro tốt nhất có
+ * thể (best-effort), không phải điều giao thức đảm bảo chắc chắn — xem
+ * NOTES.md. */
 void link_flush_blocking(peer_ctx_t *ctx, int timeout_ms);
 
 #endif

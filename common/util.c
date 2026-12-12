@@ -1,4 +1,4 @@
-/* common/util.c — see util.h for contracts. */
+/* common/util.c — xem util.h để biết hợp đồng từng hàm. */
 #include "util.h"
 #include "protocol.h"
 #include <time.h>
@@ -10,19 +10,19 @@
 #include <stdio.h>
 #include <sys/random.h>
 
-/* CLOCK_MONOTONIC is used (not wall-clock time) so timers for timeouts
- * (PARTIAL_FRAME_TIMEOUT, CHUNK_ACK_TIMEOUT, etc.) are immune to system
- * clock adjustments/NTP jumps. The epoch is arbitrary and only meaningful
- * for computing differences between two now_ms() readings. */
+/* Dùng CLOCK_MONOTONIC (không phải giờ hệ thống) để các bộ đếm giờ hết
+ * hạn (PARTIAL_FRAME_TIMEOUT, CHUNK_ACK_TIMEOUT...) không bị ảnh hưởng nếu
+ * đồng hồ hệ thống bị chỉnh tay/nhảy do NTP. Mốc 0 là tuỳ ý, chỉ có ý nghĩa
+ * khi lấy hiệu giữa 2 lần gọi now_ms(). */
 long now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (long)ts.tv_sec * 1000L + ts.tv_nsec / 1000000L;
 }
 
-/* Puts fd into non-blocking mode (read/write/accept/connect return
- * EAGAIN/EWOULDBLOCK instead of blocking), required for the single-threaded
- * poll()-based event loop used by Tracker and Peer. */
+/* Đặt fd sang chế độ non-blocking (read/write/accept/connect trả về
+ * EAGAIN/EWOULDBLOCK thay vì bị chặn đứng chờ) — bắt buộc cho vòng lặp sự
+ * kiện 1 luồng dựa trên poll() mà cả Tracker lẫn Peer dùng. */
 int set_nonblocking(int fd) {
     int flags = fcntl(fd, F_GETFL, 0);
     if (flags < 0) return -1;
@@ -30,9 +30,9 @@ int set_nonblocking(int fd) {
     return 0;
 }
 
-/* Fills buf with len bytes from the kernel CSPRNG. Loops to handle short
- * reads/EINTR, since getrandom() is not guaranteed to fill the whole
- * request in one call. */
+/* Điền buf bằng len byte lấy từ bộ sinh số ngẫu nhiên an toàn mật mã của
+ * kernel. Lặp lại để xử lý trường hợp đọc thiếu/bị ngắt bởi EINTR, vì
+ * getrandom() không đảm bảo luôn trả đủ số byte yêu cầu trong 1 lần gọi. */
 int random_bytes(void *buf, size_t len) {
     uint8_t *p = buf;
     size_t got = 0;
@@ -48,23 +48,24 @@ int random_bytes(void *buf, size_t len) {
     return 0;
 }
 
-/* Generates a random session/transfer token. Retries until nonzero because
- * 0 is reserved to mean "no token"/"not set" by callers; the fallback path
- * (time mixed with PID) only triggers if getrandom() genuinely fails, which
- * should not happen on a normal Linux system. */
+/* Sinh 1 token ngẫu nhiên cho phiên/lượt truyền. Lặp lại tới khi khác 0 vì
+ * giá trị 0 được caller dành riêng để báo "chưa có token"/"chưa đặt"; nhánh
+ * dự phòng (trộn giờ hệ thống với PID) chỉ chạy khi getrandom() thật sự
+ * lỗi, điều không nên xảy ra trên 1 hệ Linux bình thường. */
 uint32_t random_token(void) {
     uint32_t v = 0;
     do {
         if (random_bytes(&v, sizeof(v)) != 0) {
-            /* fallback, should not happen on Linux */
+            /* dự phòng, không nên xảy ra trên Linux */
             v = (uint32_t)(now_ms() * 2654435761u) ^ (uint32_t)getpid();
         }
     } while (v == 0);
     return v;
 }
 
-/* See util.h: ceil(size / CHUNK_SIZE), with size==0 defensively mapped to
- * 0 chunks rather than dividing. */
+/* Xem util.h: tính ceil(size / CHUNK_SIZE), với size==0 được xử lý riêng
+ * trả về 0 chunk thay vì chia (tránh chia cho 0 về mặt khái niệm, dù phép
+ * tính ở đây không thực sự chia cho size). */
 uint32_t chunk_count_for_size(uint64_t size) {
     if (size == 0) return 0;
     return (uint32_t)((size + CHUNK_SIZE - 1) / CHUNK_SIZE);
@@ -72,8 +73,8 @@ uint32_t chunk_count_for_size(uint64_t size) {
 
 /* ---- byte_queue_t ---- */
 
-/* Initializes an empty queue with no backing storage yet (allocated lazily
- * on first bq_append). */
+/* Khởi tạo 1 hàng đợi rỗng, chưa có bộ nhớ chứa gì (sẽ cấp phát khi cần,
+ * ngay lần bq_append đầu tiên). */
 void bq_init(byte_queue_t *q) {
     q->data = NULL;
     q->len = 0;
@@ -81,23 +82,23 @@ void bq_init(byte_queue_t *q) {
     q->off = 0;
 }
 
-/* Releases the queue's backing storage. Safe to call on an already-empty
- * or zero-initialized queue. */
+/* Giải phóng bộ nhớ chứa của hàng đợi. Gọi an toàn kể cả khi hàng đợi đã
+ * rỗng hoặc mới được khởi tạo bằng 0. */
 void bq_free(byte_queue_t *q) {
     free(q->data);
     q->data = NULL;
     q->len = q->cap = q->off = 0;
 }
 
-/* Ensures at least `extra` free bytes exist past q->len, first by
- * compacting (sliding out already-consumed bytes [0,off) so they don't
- * keep eating capacity) and, if that's still not enough, by doubling the
- * allocation until it fits. Growth-by-doubling keeps amortized append cost
- * O(1) despite send queues growing one small write at a time. */
+/* Đảm bảo có ít nhất `extra` byte trống sau q->len: trước tiên thử dồn lại
+ * (gạt bỏ phần đã tiêu thụ [0,off) để không tiếp tục chiếm dung lượng),
+ * nếu vẫn chưa đủ thì tăng gấp đôi cấp phát cho tới khi vừa. Tăng theo kiểu
+ * nhân đôi giữ chi phí append trung bình là O(1), dù hàng đợi gửi lớn dần
+ * từng lần ghi nhỏ một. */
 static int bq_ensure(byte_queue_t *q, size_t extra) {
     size_t used = q->len - q->off;
     if (q->off > 0 && (q->cap - q->len) < extra) {
-        /* compact: drop already-sent prefix */
+        /* dồn lại: bỏ phần đầu đã gửi xong */
         memmove(q->data, q->data + q->off, used);
         q->len = used;
         q->off = 0;
@@ -112,8 +113,8 @@ static int bq_ensure(byte_queue_t *q, size_t extra) {
     return 0;
 }
 
-/* Appends len bytes to the tail of the queue (e.g. an outgoing frame
- * waiting to be flushed to a non-blocking socket). */
+/* Thêm len byte vào cuối hàng đợi (vd 1 frame gửi đi đang chờ được đẩy
+ * xuống socket non-blocking). */
 int bq_append(byte_queue_t *q, const uint8_t *data, size_t len) {
     if (len == 0) return 0;
     if (bq_ensure(q, len) != 0) return -1;
@@ -122,16 +123,16 @@ int bq_append(byte_queue_t *q, const uint8_t *data, size_t len) {
     return 0;
 }
 
-/* Bytes still waiting to be written out (queue length minus what's already
- * been consumed/sent). */
+/* Số byte còn đang chờ được ghi ra (độ dài hàng đợi trừ phần đã tiêu
+ * thụ/gửi xong). */
 size_t bq_size(const byte_queue_t *q) {
     return q->len - q->off;
 }
 
-/* Marks the first n bytes as sent, by advancing the read offset (no data
- * is moved here; reclaiming space happens lazily in bq_ensure). Resets to
- * the empty state when fully drained, so a subsequent append starts fresh
- * at offset 0 instead of accumulating an ever-growing q->off. */
+/* Đánh dấu n byte đầu tiên đã gửi xong, bằng cách tăng offset đọc (không
+ * di chuyển dữ liệu ở đây; việc thu hồi chỗ trống diễn ra lười biếng trong
+ * bq_ensure). Trở về trạng thái rỗng hẳn khi đã tiêu thụ hết, để lần append
+ * sau bắt đầu lại từ offset 0 thay vì để q->off cứ lớn dần mãi. */
 void bq_consume(byte_queue_t *q, size_t n) {
     q->off += n;
     if (q->off == q->len) {
@@ -140,23 +141,22 @@ void bq_consume(byte_queue_t *q, size_t n) {
     }
 }
 
-/* Pointer to the first unsent byte, suitable for passing straight to
- * write()/send(); NULL when the queue is empty so callers can skip the
- * write attempt entirely. */
+/* Con trỏ tới byte đầu tiên chưa gửi, dùng thẳng được cho write()/send();
+ * trả NULL khi hàng đợi rỗng để caller bỏ qua hẳn việc thử ghi. */
 const uint8_t *bq_data(const byte_queue_t *q) {
     if (q->len == q->off) return NULL;
     return q->data + q->off;
 }
 
-/* ---- missing ranges (SPEC 7.7) ---- */
+/* ---- gom khoảng thiếu (SPEC 7.7) ---- */
 
-/* Scans chunk_missing at indices next_expected, next_expected+stride, ...
- * up to (but excluding) end, and groups consecutive missing indices (in
- * units of `stride`, not necessarily 1 -- used so multiple parallel
- * streams can each ask for an interleaved subset of chunks) into
- * [first,last] ranges. This is how a Peer turns its per-chunk bitmap into
- * a compact REQ_RANGE/NACK retransmit request instead of listing every
- * missing chunk id individually. */
+/* Quét chunk_missing tại các chỉ số next_expected, next_expected+stride,
+ * ... cho tới (không tính) end, và gom các chỉ số thiếu liên tiếp (theo
+ * đơn vị `stride`, không nhất thiết là 1 — dùng để nhiều kênh song song
+ * mỗi kênh tự xin 1 tập chunk xen kẽ riêng) thành các khoảng [first,last].
+ * Đây là cách 1 Peer biến bitmap trạng thái từng chunk của mình thành 1
+ * yêu cầu gửi lại REQ_RANGE/NACK gọn gàng, thay vì liệt kê từng chunk id
+ * thiếu một. */
 int gather_missing_ranges(const uint8_t *chunk_missing, uint32_t next_expected,
                            uint32_t end, uint32_t stride,
                            chunk_range_t *out, int max_ranges) {
@@ -166,7 +166,7 @@ int gather_missing_ranges(const uint8_t *chunk_missing, uint32_t next_expected,
     uint32_t run_first = 0, run_last = 0;
     while (m < end) {
         if (chunk_missing[m]) {
-            /* extend the current run of missing chunks, or start one */
+            /* kéo dài chuỗi chunk thiếu hiện tại, hoặc bắt đầu 1 chuỗi mới */
             if (!in_run) {
                 in_run = 1;
                 run_first = m;
@@ -175,7 +175,7 @@ int gather_missing_ranges(const uint8_t *chunk_missing, uint32_t next_expected,
                 run_last = m;
             }
         } else {
-            /* present chunk: close out any run in progress */
+            /* chunk đã có: chốt lại chuỗi đang dở (nếu có) */
             if (in_run) {
                 if (n < max_ranges) {
                     out[n].first = run_first;
@@ -185,10 +185,10 @@ int gather_missing_ranges(const uint8_t *chunk_missing, uint32_t next_expected,
                 in_run = 0;
             }
         }
-        if (m > UINT32_MAX - stride) break; /* overflow guard */
+        if (m > UINT32_MAX - stride) break; /* chặn tràn số */
         m += stride;
     }
-    /* flush a run still open when the scan reached `end` */
+    /* chốt nốt chuỗi còn đang dở khi quét tới hết `end` */
     if (in_run && n < max_ranges) {
         out[n].first = run_first;
         out[n].last = run_last;
@@ -197,12 +197,12 @@ int gather_missing_ranges(const uint8_t *chunk_missing, uint32_t next_expected,
     return n;
 }
 
-/* ---- non-overwriting final name (SPEC 7.6) ---- */
+/* ---- tên file cuối cùng không ghi đè (SPEC 7.6) ---- */
 
-/* See util.h for the candidate-numbering contract. Callers typically probe
- * n = 0, 1, 2, ... against the filesystem/catalog and use the first name
- * that doesn't already exist, to avoid silently overwriting a file sharing
- * the same name as an in-progress or completed download. */
+/* Xem util.h để biết quy tắc đánh số ứng viên. Caller thường thử lần lượt
+ * n = 0, 1, 2, ... đối chiếu với hệ thống file/catalog, rồi dùng tên đầu
+ * tiên chưa tồn tại — để tránh âm thầm ghi đè 1 file trùng tên với lượt
+ * tải đang chạy hoặc đã xong trước đó. */
 int make_candidate_name(const char *base, size_t base_len, int n,
                          char *out, size_t cap) {
     if (n == 0) {
@@ -211,11 +211,11 @@ int make_candidate_name(const char *base, size_t base_len, int n,
         out[base_len] = '\0';
         return 0;
     }
-    /* find last '.' that is not the first character */
+    /* tìm dấu '.' cuối cùng mà không phải ký tự đầu tiên */
     long dot = -1;
     for (size_t i = base_len; i > 0; i--) {
         if (base[i-1] == '.') {
-            if (i - 1 == 0) { dot = -1; } /* leading dot (e.g. ".bashrc"): no extension */
+            if (i - 1 == 0) { dot = -1; } /* dấu chấm ở đầu (vd ".bashrc"): coi như không có phần mở rộng */
             else dot = (long)(i - 1);
             break;
         }
@@ -224,18 +224,18 @@ int make_candidate_name(const char *base, size_t base_len, int n,
     const char *ext = (dot >= 0) ? base + dot : "";
     size_t ext_len = (dot >= 0) ? base_len - (size_t)dot : 0;
 
-    /* Insert " (n)" right before the extension, e.g. "report (2).pdf". */
+    /* Chèn " (n)" ngay trước phần mở rộng, vd "report (2).pdf". */
     int written = snprintf(out, cap, "%.*s (%d)%.*s",
                             (int)stem_len, base, n, (int)ext_len, ext);
     if (written < 0 || (size_t)written >= cap) return -1;
     return 0;
 }
 
-/* ---- error code names ---- */
-/* Straight lookup table from the ERR_* enum (protocol.h) to the ASCII
- * token used on the wire/in logs (e.g. for "ERR <NAME>" or
- * "FAILED reason=<NAME>"); kept in sync by hand with the enum, so any new
- * ERR_* code must get a case added here too. */
+/* ---- tên gọi của mã lỗi ---- */
+/* Bảng tra cứu thẳng từ enum ERR_* (protocol.h) sang token dạng ASCII dùng
+ * trên dây truyền/trong log (vd cho "ERR <TÊN>" hoặc
+ * "FAILED reason=<TÊN>"); phải tự tay giữ đồng bộ với enum — thêm 1 mã
+ * ERR_* mới thì phải thêm 1 case tương ứng ở đây. */
 const char *err_code_name(int code) {
     switch (code) {
     case ERR_BAD_FRAME: return "BAD_FRAME";

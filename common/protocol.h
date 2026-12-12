@@ -1,13 +1,14 @@
 /* common/protocol.h
- * Single source of truth for every wire constant, message type code,
- * error code and enum used by Tracker and Peer. SPEC v2. No functions here.
+ * Nơi duy nhất định nghĩa mọi hằng số giao thức, mã loại message, mã lỗi và
+ * enum dùng chung cho cả Tracker lẫn Peer. SPEC v2. File này không có hàm,
+ * chỉ có định nghĩa.
  */
 #ifndef BTL_PROTOCOL_H
 #define BTL_PROTOCOL_H
 
 #include <stdint.h>
 
-/* ---- 2.1 sizes and limits ---- */
+/* ---- 2.1 kích thước và giới hạn ---- */
 #define MAGIC            0xF5A1u
 #define PROTO_VERSION    2u
 #define HEADER_LEN       22
@@ -22,25 +23,25 @@
 #define MAX_CATALOG      4096
 #define MAX_CONN         512
 #define MAX_SESSIONS     128
-#define SESSIONS_PER_SOURCE 10 /* cap on concurrent downloads one source peer serves */
-#define LIST_ENTRIES_PER_FRAME 200 /* paging size for MSG_LIST_RESP, so one listing never exceeds MAX_PAYLOAD */
-#define READ_BURST       16 /* max read()/recvbuf_read_fd calls per fd per event-loop iteration, to keep one busy peer from starving others */
+#define SESSIONS_PER_SOURCE 10 /* số phiên tải tối đa mà 1 peer nguồn được phục vụ cùng lúc */
+#define LIST_ENTRIES_PER_FRAME 200 /* số mục mỗi trang của MSG_LIST_RESP, để 1 lần liệt kê không bao giờ vượt MAX_PAYLOAD */
+#define READ_BURST       16 /* số lần gọi read()/recvbuf_read_fd tối đa cho 1 fd mỗi vòng lặp sự kiện, để 1 peer gửi liên tục không chiếm hết lượt của peer khác */
 
-/* ---- 2.2 window and channels ---- */
-#define RWND_SLOTS            32 /* highest value a receive window (rwnd byte) can advertise */
-#define INITIAL_WINDOW        8  /* rwnd a receiver starts advertising before any ACK feedback */
+/* ---- 2.2 cửa sổ và kênh ---- */
+#define RWND_SLOTS            32 /* giá trị cao nhất mà cửa sổ nhận (byte rwnd) có thể báo */
+#define INITIAL_WINDOW        8  /* rwnd bên nhận báo lúc đầu, trước khi có phản hồi ACK nào */
 #define MAX_STREAMS           8
 #define DEFAULT_STREAMS       4
-#define MULTI_STREAM_MIN_SIZE 1048576u /* below this file size, splitting into multiple DATA streams isn't worth the overhead */
+#define MULTI_STREAM_MIN_SIZE 1048576u /* file nhỏ hơn mức này thì tách nhiều kênh DATA không đáng, vì tốn thêm chi phí bắt tay */
 #define MAX_RETRIES           3
 
-/* ---- 2.3 queues ---- */
+/* ---- 2.3 hàng đợi ---- */
 #define SEND_QUEUE_MAX     1048576
 #define QUEUE_HIGH         786432
 #define QUEUE_LOW          262144
 #define SOURCE_QUEUE_PAUSE 262144
 
-/* ---- 2.4 timing (ms) ---- */
+/* ---- 2.4 thời gian (ms) ---- */
 #define POLL_TIMEOUT             500
 #define PEER_TICK                100
 #define PARTIAL_FRAME_TIMEOUT    5000
@@ -54,12 +55,12 @@
 #define CONNECT_TIMEOUT          5000
 #define NAME_TAKEN_RETRY         3000
 
-/* ---- flags byte (header offset 4) ---- */
+/* ---- byte cờ (flags, offset 4 trong header) ---- */
 #define FLAG_LAST_FRAME     0x01u
 #define FLAG_WINDOW_UPDATE  0x02u
-#define FLAG_RESERVED_MASK  0xFCu /* bits 2..7 must be 0 */
+#define FLAG_RESERVED_MASK  0xFCu /* bit 2..7 phải luôn bằng 0 */
 
-/* ---- 5. message type codes ---- */
+/* ---- 5. mã loại message ---- */
 enum {
     MSG_JOIN        = 0x01,
     MSG_QUIT        = 0x02,
@@ -90,7 +91,7 @@ enum {
     MSG_DONE        = 0x34
 };
 
-/* ---- 6. error codes ---- */
+/* ---- 6. mã lỗi ---- */
 enum {
     ERR_BAD_FRAME          = 1,
     ERR_NOT_JOINED         = 2,
@@ -116,16 +117,17 @@ enum {
     ERR_CHANNEL_LOST       = 22
 };
 
-/* NACK reason codes (payload of MSG_NACK) */
+/* Mã lý do của NACK (nằm trong payload của MSG_NACK) */
 enum {
     NACK_BAD_CRC    = 1,
     NACK_BAD_LENGTH = 2,
     NACK_NO_SLOT    = 3
 };
 
-/* Returns a stable ASCII name for an error code, for ERR <NAME> printing
- * and for FAILED reason=<NAME>. Returns "UNKNOWN" if code is out of range.
- * Implemented in common/util.c to avoid a separate tiny translation unit. */
+/* Trả về tên dạng ASCII cố định cho 1 mã lỗi, dùng để in "ERR <TÊN>" và
+ * "FAILED reason=<TÊN>". Trả "UNKNOWN" nếu code nằm ngoài phạm vi đã biết.
+ * Cài đặt ở common/util.c, để khỏi phải tạo riêng 1 file .c nhỏ chỉ cho
+ * mỗi hàm này. */
 const char *err_code_name(int code);
 
 #endif /* BTL_PROTOCOL_H */
