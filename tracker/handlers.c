@@ -330,6 +330,9 @@ static void handle_get(tracker_ctx_t *ctx, int idx, const uint8_t *payload, size
     if (a->username_len == (int)ownerlen && memcmp(a->username, owner, ownerlen) == 0) {
         send_err(a, 0, ERR_SELF_GET, "self get"); return;
     }
+    if (session_downloader_busy(&ctx->sessions, idx)) {
+        send_err(a, 0, ERR_BUSY_DOWNLOAD, "already downloading"); return;
+    }
     int owner_conn = conn_find_by_username(&ctx->conns, (const char *)owner, ownerlen);
     if (owner_conn < 0) {
         send_err(a, 0, ERR_OWNER_OFFLINE, "owner offline"); return;
