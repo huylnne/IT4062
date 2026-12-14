@@ -265,7 +265,7 @@ static void sc_bad_crc(const char *host, int port) {
     str_payload(payload, sizeof payload, &off, "someone");
     uint8_t buf[HEADER_LEN]; frame_header_t h = {0};
     h.magic = MAGIC; h.version = PROTO_VERSION; h.type = MSG_JOIN;
-    h.length = (uint32_t)off; h.crc32 = 0xDEADBEEFu; /* wrong on purpose */
+    h.length = (uint32_t)off; h.crc32 = 0xDEADBEEFu; /* cố tình sai */
     frame_header_encode(&h, buf);
     send_raw(fd, buf, HEADER_LEN);
     send_raw(fd, payload, off);
@@ -276,7 +276,7 @@ static void sc_bad_crc(const char *host, int port) {
     pass();
 }
 
-/* Only meaningful with SLOW=1 (PARTIAL_FRAME_TIMEOUT=5000ms + margin). */
+/* Chỉ có ý nghĩa khi chạy với SLOW=1 (PARTIAL_FRAME_TIMEOUT=5000ms + biên độ). */
 static void sc_partial_frame(const char *host, int port) {
     int fd = connect_to(host, port);
     uint8_t buf[10] = {0};
@@ -444,7 +444,7 @@ static void sc_get_errors(const char *host, int port) {
     send_share(fd2, "willgooffline.bin", 10);
     expect_frame(fd2, 2000, MSG_OK, "share2");
     close(fd2);
-    usleep(300 * 1000); /* let Tracker notice the disconnect */
+    usleep(300 * 1000); /* chờ để Tracker nhận ra kết nối đã mất */
 
     off = 0;
     str_payload(buf, sizeof buf, &off, "get_err_offline_owner");
@@ -460,8 +460,8 @@ static void sc_data_join_bad_token(const char *host, int port) {
     int fd = connect_to(host, port);
     uint8_t buf[5];
     buf[0] = 0; /* channel */
-    put_u32(buf + 1, 0xDEADBEEFu); /* token: meaningless, no such session */
-    send_frame(fd, MSG_DATA_JOIN, 0, 0, 999999 /* nonexistent transfer_id */, 0, buf, sizeof buf);
+    put_u32(buf + 1, 0xDEADBEEFu); /* token: vô nghĩa, không có session nào như vậy */
+    send_frame(fd, MSG_DATA_JOIN, 0, 0, 999999 /* transfer_id không tồn tại */, 0, buf, sizeof buf);
     frame_header_t h; uint8_t pl[MAX_PAYLOAD]; size_t pl_len;
     if (recv_frame(fd, 2000, &h, pl, &pl_len) != 1 || h.type != MSG_ERR) fail("expected ERR");
     if (get_u16(pl) != ERR_BAD_TOKEN) fail("expected BAD_TOKEN");
@@ -498,5 +498,5 @@ int main(int argc, char **argv) {
     else if (strcmp(g_scenario, "get_errors") == 0) sc_get_errors(host, port);
     else if (strcmp(g_scenario, "data_join_bad_token") == 0) sc_data_join_bad_token(host, port);
     else fail("unknown scenario");
-    return 1; /* unreachable: every sc_* calls pass()/fail() which exit() */
+    return 1; /* không bao giờ tới đây: mọi hàm sc_* đều gọi pass()/fail() rồi exit() */
 }

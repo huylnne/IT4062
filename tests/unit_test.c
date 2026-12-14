@@ -63,7 +63,7 @@ static void test_str(void) {
     CHECK(get_str(buf, off, &roff, &out, &outlen) == 0);
     CHECK(outlen == 255 && memcmp(out, payload255, 255) == 0);
 
-    uint8_t truncated[1] = {5}; /* says length 5, but nothing follows */
+    uint8_t truncated[1] = {5}; /* báo độ dài 5 nhưng không có dữ liệu theo sau */
     size_t t = 0;
     CHECK(get_str(truncated, 1, &t, &out, &outlen) == -1);
 }
@@ -91,7 +91,7 @@ static void test_sha256(void) {
     sha256_init(&ctx); sha256_update(&ctx, (const uint8_t*)"abc", 3); sha256_final(&ctx, d);
     hexcmp_check(d, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
 
-    /* one million 'a' */
+    /* một triệu ký tự 'a' */
     sha256_init(&ctx);
     uint8_t chunk[1000];
     memset(chunk, 'a', sizeof chunk);
@@ -99,7 +99,7 @@ static void test_sha256(void) {
     sha256_final(&ctx, d);
     hexcmp_check(d, "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0");
 
-    /* split random data into many updates vs one update: same result */
+    /* chia dữ liệu ngẫu nhiên thành nhiều lần update so với một lần: kết quả phải giống nhau */
     uint8_t data[5000];
     for (size_t i = 0; i < sizeof data; i++) data[i] = (uint8_t)(i * 2654435761u);
     sha256_ctx_t c1, c2; uint8_t d1[32], d2[32];
@@ -147,7 +147,7 @@ static void test_validate(void) {
 }
 
 static void test_recvbuf(void) {
-    /* one frame split byte by byte */
+    /* một frame bị chia nhỏ từng byte một */
     frame_header_t h = {0};
     h.magic = MAGIC; h.version = PROTO_VERSION; h.type = MSG_PING;
     h.length = 0; h.crc32 = 0;
@@ -166,7 +166,7 @@ static void test_recvbuf(void) {
     CHECK(got == 1);
     CHECK(out.type == MSG_PING);
 
-    /* two frames in one read */
+    /* hai frame trong một lần đọc */
     recv_buf_t rb2; recvbuf_init(&rb2);
     uint8_t two[HEADER_LEN*2];
     memcpy(two, frame, HEADER_LEN);
@@ -179,7 +179,7 @@ static void test_recvbuf(void) {
     int r3 = recvbuf_extract(&rb2, &out, &payload, 0, now_ms(), &err);
     CHECK(r3 == 0);
 
-    /* full frame following leftover partial data from a previous frame */
+    /* một frame đầy đủ nối tiếp phần dữ liệu còn sót lại của frame trước */
     recv_buf_t rb3; recvbuf_init(&rb3);
     CHECK(recvbuf_append(&rb3, frame, HEADER_LEN - 3) == 0);
     int r4 = recvbuf_extract(&rb3, &out, &payload, 0, now_ms(), &err);
@@ -201,22 +201,22 @@ static void test_chunk_count(void) {
 }
 
 static void test_gather_ranges(void) {
-    /* N=1, waiting for 3, got 5: missing 3,4 */
+    /* N=1, đang chờ chunk 3, đã có chunk 5: thiếu 3,4 */
     uint8_t missing[16] = {0};
     missing[3] = 1; missing[4] = 1;
     chunk_range_t out[8];
     int n = gather_missing_ranges(missing, 3, 5, 1, out, 8);
     CHECK(n == 1 && out[0].first == 3 && out[0].last == 4);
 
-    /* N=4, channel 1 waiting for 5, got 13: m=5,9 */
+    /* N=4, channel 1 đang chờ chunk 5, đã có chunk 13: thiếu 5,9 */
     uint8_t missing2[16] = {0};
     missing2[5] = 1; missing2[9] = 1;
     int n2 = gather_missing_ranges(missing2, 5, 13, 4, out, 8);
     CHECK(n2 == 1 && out[0].first == 5 && out[0].last == 9);
 
-    /* two consecutive missing on same channel -> one range */
+    /* hai chunk thiếu liên tiếp trên cùng một channel -> gộp thành một range */
     uint8_t missing3[20] = {0};
-    missing3[2] = 1; missing3[6] = 1; /* stride 4: 2,6 consecutive run */
+    missing3[2] = 1; missing3[6] = 1; /* bước nhảy 4: 2,6 là dãy liên tiếp */
     int n3 = gather_missing_ranges(missing3, 2, 10, 4, out, 8);
     CHECK(n3 == 1 && out[0].first == 2 && out[0].last == 6);
 }

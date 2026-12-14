@@ -232,7 +232,7 @@ void download_on_get_ok(peer_ctx_t *ctx, uint32_t tid, const char *owner, size_t
         return;
     }
 
-    s->chunk_state = calloc(total_chunks, 1); /* DL_MISSING == 0 */
+    s->chunk_state = calloc(total_chunks, 1); /* calloc đã đặt mọi phần tử về DL_MISSING == 0 */
     s->slots = calloc((size_t)RWND_SLOTS, sizeof *s->slots);
     if (!s->chunk_state || !s->slots) {
         close(s->fd_file); s->fd_file = -1;
@@ -350,7 +350,7 @@ static void missing_detect(peer_ctx_t *ctx, download_session_t *s, int c, uint32
  * kèm hash đã xác minh. */
 static void finalize_success(peer_ctx_t *ctx) {
     download_session_t *s = &ctx->download;
-    if (fsync(s->fd_file) != 0) { /* best effort */ }
+    if (fsync(s->fd_file) != 0) { /* chỉ cố gắng tối đa, bỏ qua nếu lỗi */ }
     close(s->fd_file); s->fd_file = -1;
 
     uint8_t expect_hash[32];
@@ -572,7 +572,7 @@ static void service_channel_readable(peer_ctx_t *ctx, int c) {
         size_t cap_before = RECV_BUF - ch->rb.len;
         ssize_t n = recvbuf_read_fd(&ch->rb, ch->fd);
         if (n > 0) {
-            /* appended in place */
+            /* đã nối thêm vào buffer tại chỗ */
         } else if (n == 0 || n == -2) { request_channel_lost(ctx); return; }
         else {
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;

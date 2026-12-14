@@ -410,7 +410,7 @@ static void service_channel_readable(peer_ctx_t *ctx, upload_session_t *s, int c
         size_t cap_before = RECV_BUF - ch->rb.len;
         ssize_t n = recvbuf_read_fd(&ch->rb, ch->fd);
         if (n > 0) {
-            /* appended in place */
+            /* đã nối thêm vào buffer tại chỗ */
         } else if (n == 0 || n == -2) { abort_local(ctx, s, ERR_CHANNEL_LOST); return; }
         else {
             if (errno == EAGAIN || errno == EWOULDBLOCK) break;

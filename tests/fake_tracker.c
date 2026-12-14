@@ -105,7 +105,7 @@ int main(int argc, char **argv) {
         if (recv_frame(fd, 5000, &h, pl) == 1 && h.type == MSG_JOIN) {
             send_frame(fd, MSG_OK, 0, 0, NULL, 0);
         }
-        /* then go silent forever (don't even answer PING) */
+        /* sau đó im lặng mãi mãi (không trả lời cả PING) */
         pause();
     } else if (strcmp(scenario, "drop_conn") == 0) {
         int fd = accept_one(lfd);
@@ -125,7 +125,7 @@ int main(int argc, char **argv) {
                     send_frame(fd, MSG_ERR, 0, 0, buf, 3);
                 } else {
                     send_frame(fd, MSG_OK, 0, 0, NULL, 0);
-                    pause(); /* stay up; the e2e script just needed RECONNECTED */
+                    pause(); /* giữ tiến trình sống; script e2e chỉ cần thấy RECONNECTED */
                 }
             }
             close(fd);
@@ -138,12 +138,12 @@ int main(int argc, char **argv) {
         send_frame(fd, MSG_OK, 0, 0, NULL, 0);
         if (recv_frame(fd, 5000, &h, pl) != 1 || h.type != MSG_GET) return 1;
         uint8_t buf[8 + 4 + 1 + 4];
-        put_u64(buf, 0); /* invalid size: triggers BAD_FRAME on the peer */
+        put_u64(buf, 0); /* kích thước không hợp lệ: khiến peer trả về BAD_FRAME */
         put_u32(buf + 8, 0);
         buf[12] = 1;
         put_u32(buf + 13, 0x12345678u);
         send_frame(fd, MSG_GET_OK, 0, 1, buf, sizeof buf);
-        /* Peer should reply with ERR on tid 1; don't care about its content. */
+        /* Peer sẽ trả lời ERR trên tid 1; không quan tâm nội dung cụ thể. */
         recv_frame(fd, 3000, &h, pl);
         close(fd);
         return 0;
