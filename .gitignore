@@ -10,3 +10,4 @@ tests/fake_tracker
 tests/unit_test-asan
 tests/fake_peer-asan
 tests/fake_tracker-asan
+.demo-*/

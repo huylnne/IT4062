@@ -4,6 +4,10 @@ Tài liệu này hướng dẫn build, chạy, và trình bày demo cho chương
 Kiến trúc/giao thức chi tiết xem `SPEC v2` và `NOTES.md`; tiến độ/kết quả
 test xem `docs/BAO_CAO.md`.
 
+Ghi chú hiệu năng và cách đo lại số liệu localhost: xem `docs/PERFORMANCE.md`.
+Hỏi–đáp nhanh "vì sao thiết kế như vậy" (để ôn trước khi bảo vệ): xem
+`docs/DESIGN_QA.md`.
+
 Đã build xong (`bin/tracker`, `bin/peer`) thì làm thẳng mục 0 bên dưới —
 đây là kịch bản demo chính, bám theo đúng từng yêu cầu đề bài ở mục 1.1
 của `docs/BAO_CAO.md`. Mục 1 trở đi là build/CLI/kịch bản mở rộng, dùng
@@ -125,6 +129,75 @@ cùng lúc — không thực tế cho buổi demo. Tình huống này đã đư�
 10 phiên tải cùng lúc từ một nguồn, phiên thứ 11 nhận đúng
 `BUSY owner=busy_src`) — chạy `make test` ở Bước 6 là đủ để chứng minh,
 không cần làm tay phần này nữa.
+
+## 0.6. Script tự động chạy kịch bản demo (tránh gõ tay)
+
+**Demo trực tiếp cho thầy — nên dùng chế độ menu, tự chọn nhịp độ:**
+
+```sh
+tools/demo.sh menu                    # file demo tự sinh ~5 MiB (mặc định)
+tools/demo.sh menu --size-mb 1536     # muốn demo file LỚN (~1.5 GiB) để thấy
+                                       # rõ "truyền file lớn đúng và đủ" (yêu
+                                       # cầu 4) — PROGRESS chạy đủ lâu để giải
+                                       # thích, không chớp mắt đã xong
+tools/demo.sh menu --file /home/huy/Downloads/phim.mp4   # hoặc dùng file thật
+```
+
+Script chỉ khởi động sẵn Tracker + alice + bob (kết nối xong, sẵn sàng),
+rồi hiện 1 MENU ở pane "control" liệt kê từng bước (share, list, search,
+get, so sánh sha256sum, cancel, SOURCE_GONE, fault-injection, tắt/bật
+Tracker, `make test`, **N người tải đồng thời**...). Bạn tự bấm số +
+Enter cho từng bước, xem kết quả ở pane alice/bob, giải thích xong rồi
+mới bấm bước tiếp theo — không bị tự động chạy hết một mạch. Gõ `0` để
+thoát menu (không tắt tmux).
+
+**Mục 14 của menu — N người tải đồng thời (linh động, không fix cứng):**
+chọn `14`, nhập N bất kỳ (Enter = 10). N ≤ K (`SESSIONS_PER_SOURCE`,
+mặc định 10) thì tất cả `DOWNLOADED`; N > K thì phần dư nhận `BUSY` —
+dùng để demo trực tiếp đúng giới hạn K mà không cần mở tay 10+ terminal.
+Chạy qua `tools/demo_concurrent.sh PORT OWNER FILE N` (gọi độc lập được
+luôn nếu muốn), đã test thật N=10 (10 DOWNLOADED) và N=12 (10 DOWNLOADED
++ 2 BUSY), xong trong dưới 1 giây trên localhost.
+
+Lưu ý khi dùng `--size-mb` lớn: giới hạn giao thức (`MAX_FILE_SIZE`,
+`common/protocol.h`) là 2 GiB nên script tự chặn ở 1900 MiB; file demo và
+bản tải về nằm trong 1 thư mục `.demo-xxxxxx` ngay dưới thư mục repo
+(ổ đĩa thật, không phải `/tmp` — `/tmp` thường là tmpfs/RAM, file vài GB
+dễ làm đầy RAM), script tự kiểm tra đủ dung lượng trước khi sinh file.
+Nhớ `rm -rf .demo-xxxxxx` sau khi demo xong (script có in sẵn lệnh ở
+cuối). Đã test thật với file 1.2 GiB: share, get, PROGRESS chạy mượt
+(~55 MB/s trên localhost), sha256 khớp tuyệt đối.
+
+**Hoặc chạy tự động hết một mạch (không cần tương tác, hợp để quay video):**
+
+```sh
+tools/demo.sh            # kịch bản cơ bản: mục 0.1-0.4 ở trên, file sinh tự động 5 MiB
+tools/demo.sh faults     # thêm kịch bản fault-injection (mục 0.4/0.5)
+tools/demo.sh reconnect  # thêm kịch bản Tracker mất kết nối & tự nối lại
+tools/demo.sh all        # chạy nối tiếp cả 3 kịch bản trên
+tools/demo.sh --file /home/huy/Downloads/b.pdf   # dùng file thật thay vì file sinh tự động
+```
+
+Script dùng `tmux` để mở sẵn 4 pane (tracker, control, alice, bob), tự gõ
+đúng các lệnh ở mục 0 bên trên vào từng pane kèm khoảng chờ giữa các
+lệnh (`DEMO_STEP_PAUSE`, mặc định 1.5s) để người xem kịp đọc output, rồi
+tự attach vào tmux để người trình bày xem/giải thích trực tiếp — không
+cần tự gõ tay vào 3 terminal như mục 1-4 bên dưới. Cần `make` xong và có
+`tmux` cài sẵn. Dừng bằng `tmux kill-session -t btl-demo`.
+
+## 0.7. Giao diện web tiện test (thay cho gõ tay nhiều terminal)
+
+```sh
+python3 tools/testui/server.py
+```
+rồi mở `http://127.0.0.1:8765`. Giao diện cho phép bấm nút để khởi động
+tracker/peer, mỗi tiến trình hiện thành 1 panel log riêng, có nút lệnh
+nhanh (`shares`, `list`, `status`, `cancel`, `quit`, mẫu `get`/`share`)
+và ô gõ lệnh tự do — tương đương gõ tay vào terminal nhưng không cần
+mở/`cd` nhiều cửa sổ. Chỉ dùng thư viện chuẩn Python, không cần cài gì
+thêm. Dùng cho thao tác thủ công khi tìm hiểu/test; kịch bản demo chính
+thức vẫn nên trình bày theo các bước ở mục 0 bên trên để người xem theo
+dõi được từng yêu cầu đề bài.
 
 ## 1. Build
 
