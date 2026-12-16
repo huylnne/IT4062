@@ -87,6 +87,18 @@ else
 fi
 DEMO_FILE_BASENAME="$(basename "$DEMO_FILE")"
 
+# Vài file nhỏ phụ (không phải file demo chính) để minh hoạ share NHIỀU
+# file cùng lúc, cho catalog (shares/list) có nhiều dòng thay vì chỉ 1.
+EXTRA_FILE_1="$WORKDIR/notes.txt"
+EXTRA_FILE_2="$WORKDIR/report.pdf"
+EXTRA_FILE_3="$WORKDIR/photo.jpg"
+echo "Demo notes — danh sach file nho de minh hoa catalog." > "$EXTRA_FILE_1"
+head -c 200000 /dev/urandom > "$EXTRA_FILE_2"
+head -c 500000 /dev/urandom > "$EXTRA_FILE_3"
+EXTRA_FILE_1_BASENAME="$(basename "$EXTRA_FILE_1")"
+EXTRA_FILE_2_BASENAME="$(basename "$EXTRA_FILE_2")"
+EXTRA_FILE_3_BASENAME="$(basename "$EXTRA_FILE_3")"
+
 DL_ALICE="$WORKDIR/dl_alice"
 DL_BOB="$WORKDIR/dl_bob"
 mkdir -p "$DL_ALICE" "$DL_BOB"
@@ -98,6 +110,7 @@ echo "==> Thư mục làm việc demo: $WORKDIR"
 echo "==> Tạo tmux session '$SESSION' (4 pane: tracker / control (lệnh shell) / alice / bob)"
 
 tmux new-session -d -s "$SESSION" -n demo -x 220 -y 50
+tmux set-option -t "$SESSION" mouse on
 tmux split-window -h -t "$SESSION:demo"
 tmux split-window -v -t "$SESSION:demo.1"
 tmux split-window -v -t "$SESSION:demo.0"
@@ -206,6 +219,9 @@ run_menu() {
 PORT=$PORT
 DEMO_FILE=$(printf '%q' "$DEMO_FILE")
 DEMO_FILE_BASENAME=$(printf '%q' "$DEMO_FILE_BASENAME")
+EXTRA_FILE_1=$(printf '%q' "$EXTRA_FILE_1")
+EXTRA_FILE_2=$(printf '%q' "$EXTRA_FILE_2")
+EXTRA_FILE_3=$(printf '%q' "$EXTRA_FILE_3")
 DL_ALICE=$(printf '%q' "$DL_ALICE")
 DL_BOB=$(printf '%q' "$DL_BOB")
 REPO_ROOT=$(printf '%q' "$REPO_ROOT")
@@ -235,6 +251,7 @@ cat <<'MENU'
 12) tắt Tracker (Ctrl-C) rồi bật lại  — demo tự nối lại
 13) chạy make test (unit + e2e, trong pane này)
 14) N người tải đồng thời từ alice (tự nhập N, minh hoạ SESSIONS_PER_SOURCE)
+15) alice: share NHIỀU file cùng lúc rồi xem catalog (nhiều dòng SHARE_ENTRY)
  0) thoát menu (không tắt tmux)
 ===========================================================
 MENU
@@ -297,6 +314,13 @@ MENU
             nn="\${nn:-10}"
             echo ">>> Lưu ý: alice đang phải vừa giữ phiên demo chính, vừa phục vụ \$nn người tải này."
             "\$REPO_ROOT/tools/demo_concurrent.sh" "\$PORT" alice "\$DEMO_FILE_BASENAME" "\$nn"
+            pause ;;
+        15)
+            to_alice "share \$DEMO_FILE"; sleep 0.3
+            to_alice "share \$EXTRA_FILE_1"; sleep 0.3
+            to_alice "share \$EXTRA_FILE_2"; sleep 0.3
+            to_alice "share \$EXTRA_FILE_3"; sleep 0.3
+            to_alice "shares"
             pause ;;
         0) break ;;
         *) echo "Không hiểu lựa chọn"; sleep 1 ;;
