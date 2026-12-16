@@ -247,6 +247,7 @@ MENU
         5) to_bob "search \$DEMO_FILE_BASENAME"; pause ;;
         6) to_bob "search KHONGTONTAI"; pause ;;
         7)
+            to_alice "share \$DEMO_FILE"; sleep 0.3
             to_bob "get alice \$DEMO_FILE_BASENAME"
             echo "Đang tải... (file lớn có thể mất một lúc, PROGRESS đang chạy ở pane bob)"
             for _ in \$(seq 1 1800); do
@@ -255,8 +256,29 @@ MENU
             done
             pause ;;
         8) sha256sum "\$DEMO_FILE" "\$DL_BOB/\$DEMO_FILE_BASENAME" 2>/dev/null || echo "(chưa có file tải về — chạy bước 7 trước)"; pause ;;
-        9) to_bob "cancel"; pause ;;
-        10) to_alice "unshare \$DEMO_FILE_BASENAME"; pause ;;
+        9)
+            to_alice "share \$DEMO_FILE"; sleep 0.3
+            to_bob "get alice \$DEMO_FILE_BASENAME"
+            sleep 1
+            if tmux capture-pane -t "\$PANE_BOB" -p | grep -qE "^DOWNLOADED|^FAILED"; then
+                echo "(Tải xong quá nhanh để minh hoạ cancel — chạy demo.sh với --size-mb lớn hơn)"
+            else
+                to_bob "cancel"
+            fi
+            pause ;;
+        10)
+            to_alice "share \$DEMO_FILE"; sleep 0.3
+            to_bob "get alice \$DEMO_FILE_BASENAME"
+            sleep 1
+            if tmux capture-pane -t "\$PANE_BOB" -p | grep -qE "^DOWNLOADED|^FAILED"; then
+                echo "(Tải xong quá nhanh để minh hoạ SOURCE_GONE — chạy demo.sh với --size-mb lớn hơn)"
+            else
+                to_alice "unshare \$DEMO_FILE_BASENAME"
+                sleep 1
+                to_alice "share \$DEMO_FILE"
+                echo "(alice đã share lại file để các bước khác dùng tiếp được)"
+            fi
+            pause ;;
         11)
             to_alice "quit"; sleep 1
             to_alice "cd \$REPO_ROOT && bin/peer --tracker 127.0.0.1:\$PORT --user alice --dl \$DL_ALICE --fault-drop=3,7 --fault-corrupt=15"
@@ -270,6 +292,7 @@ MENU
             pause ;;
         13) ( cd "\$REPO_ROOT" && make test ) 2>&1 | tail -30; pause ;;
         14)
+            to_alice "share \$DEMO_FILE"; sleep 0.3
             read -rp "Nhập N (Enter = 10, có thể thử N=11 hoặc 12 để thấy BUSY): " nn
             nn="\${nn:-10}"
             echo ">>> Lưu ý: alice đang phải vừa giữ phiên demo chính, vừa phục vụ \$nn người tải này."
