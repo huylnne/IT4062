@@ -23,6 +23,10 @@ import time
 import uuid
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+# Thư mục gốc để lưu file tải về khi ô "Dl dir" để trống -- có thể trỏ
+# sang ổ khác (vd /mnt/d/...) qua biến môi trường DEMO_WORKDIR, tránh
+# ghi đè lên ổ C/ổ hệ thống khi test file lớn.
+DL_ROOT = os.environ.get("DEMO_WORKDIR", REPO_ROOT)
 TRACKER_BIN = os.path.join(REPO_ROOT, "bin", "tracker")
 PEER_BIN = os.path.join(REPO_ROOT, "bin", "peer")
 
@@ -250,7 +254,7 @@ function startTracker() {
 function startPeer() {
   const user = document.getElementById('p_user').value.trim();
   if (!user) { alert('cần nhập user'); return; }
-  const dl = document.getElementById('p_dl').value.trim() || ('dl_' + user);
+  const dl = document.getElementById('p_dl').value.trim();  // để trống thì server tự chọn thư mục (DEMO_WORKDIR)
   api('/api/start_peer', {
     tracker: document.getElementById('p_tracker').value,
     user: user, dl: dl,
@@ -427,7 +431,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
             if not user:
                 return self._json({"error": "thiếu user"}, 400)
             tracker_addr = body.get("tracker") or "127.0.0.1:9000"
-            dl = body.get("dl") or f"dl_{user}"
+            dl = body.get("dl") or os.path.join(DL_ROOT, f"dl_{user}")
             streams = body.get("streams") or "0"
             extra = body.get("extra") or ""
             try:
