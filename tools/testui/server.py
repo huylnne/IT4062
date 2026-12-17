@@ -31,14 +31,16 @@ PROCS = {}  # id -> ProcHandle
 
 
 class ProcHandle:
-    def __init__(self, kind, label, popen):
+    def __init__(self, kind, label, popen, spec):
         self.id = uuid.uuid4().hex[:8]
         self.kind = kind  # "tracker" | "peer"
         self.label = label
         self.popen = popen
+        self.spec = spec  # đủ thông tin để spawn lại y hệt khi restart
         self.lines = []  # list of str
         self.closed = False
         self.lock = threading.Lock()
+        self.thread = None
 
     def append(self, line):
         with self.lock:
@@ -57,38 +59,68 @@ def reader_thread(handle):
     handle.append("[process exited]")
 
 
-def start_tracker(port):
-    cmd = [TRACKER_BIN, "--port", str(port)]
-    popen = subprocess.Popen(
-        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, text=True, bufsize=1,
-        cwd=REPO_ROOT,
+def build_cmd(spec):
+    if spec["kind"] == "tracker":
+        return [TRACKER_BIN, "--port", str(spec["port"])]
+    cmd = [PEER_BIN, "--tracker", spec["tracker_addr"], "--user", spec["user"], "--dl", spec["dl"]]
+    if spec.get("streams"):
+        cmd += ["--streams", str(spec["streams"])]
+    if spec.get("key"):
+        cmd += ["--key", spec["key"]]
+    if spec.get("extra_args"):
+        cmd += shlex.split(spec["extra_args"])
+    return cmd
+
+
+def _spawn(spec):
+    return subprocess.Popen(
+        build_cmd(spec), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT, text=True, bufsize=1, cwd=REPO_ROOT,
     )
-    handle = ProcHandle("tracker", f"tracker:{port}", popen)
+
+
+def start_tracker(port):
+    spec = {"kind": "tracker", "port": port}
+    handle = ProcHandle("tracker", f"tracker:{port}", _spawn(spec), spec)
     with LOCK:
         PROCS[handle.id] = handle
-    threading.Thread(target=reader_thread, args=(handle,), daemon=True).start()
+    handle.thread = threading.Thread(target=reader_thread, args=(handle,), daemon=True)
+    handle.thread.start()
     return handle
 
 
 def start_peer(tracker_addr, user, dl, streams, key, extra_args):
-    cmd = [PEER_BIN, "--tracker", tracker_addr, "--user", user, "--dl", dl]
-    if streams:
-        cmd += ["--streams", str(streams)]
-    if key:
-        cmd += ["--key", key]
-    if extra_args:
-        cmd += shlex.split(extra_args)
-    popen = subprocess.Popen(
-        cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT, text=True, bufsize=1,
-        cwd=REPO_ROOT,
-    )
-    handle = ProcHandle("peer", f"peer:{user}", popen)
+    spec = {
+        "kind": "peer", "tracker_addr": tracker_addr, "user": user, "dl": dl,
+        "streams": streams, "key": key, "extra_args": extra_args,
+    }
+    handle = ProcHandle("peer", f"peer:{user}", _spawn(spec), spec)
     with LOCK:
         PROCS[handle.id] = handle
-    threading.Thread(target=reader_thread, args=(handle,), daemon=True).start()
+    handle.thread = threading.Thread(target=reader_thread, args=(handle,), daemon=True)
+    handle.thread.start()
     return handle
+
+
+def restart_handle(handle):
+    """Kill tiến trình cũ và spawn lại y hệt tham số ban đầu, TÁI SỬ DỤNG
+    cùng 1 handle/id -- để panel trên UI không bị nhân đôi."""
+    try:
+        handle.popen.kill()
+    except OSError:
+        pass
+    try:
+        handle.popen.wait(timeout=3)
+    except Exception:
+        pass
+    if handle.thread:
+        handle.thread.join(timeout=3)
+    with handle.lock:
+        handle.lines = []
+    handle.popen = _spawn(handle.spec)
+    handle.closed = False
+    handle.thread = threading.Thread(target=reader_thread, args=(handle,), daemon=True)
+    handle.thread.start()
 
 
 INDEX_HTML = """<!DOCTYPE html>
@@ -167,6 +199,8 @@ INDEX_HTML = """<!DOCTYPE html>
   .panel .inputrow button:hover { background: #2aa85a; }
   .closebtn { background: var(--red) !important; color: #2b0608 !important; }
   .closebtn:hover { background: #d9485a !important; }
+  .restartbtn { background: var(--yellow) !important; color: #2b2000 !important; }
+  .restartbtn:hover { background: #cfa320 !important; }
   .empty-hint { color: var(--muted); padding: 40px 20px; text-align: center; font-size: 13px; grid-column: 1/-1; }
 </style>
 </head>
@@ -246,6 +280,7 @@ function addPanel(id, label, kind) {
       quickHtml += `<button onclick="templateCmd('${id}','${PEER_TEMPLATES[label2]}')">${label2}</button>`;
     }
   }
+  quickHtml += `<button class="restartbtn" onclick="restartProc('${id}')">⟲ restart</button>`;
   quickHtml += `<button class="closebtn" onclick="stopProc('${id}')">✕ kill</button>`;
   div.innerHTML = `
     <div class="title">
@@ -285,7 +320,26 @@ function sendCmd(id, line) {
 }
 
 function stopProc(id) {
-  api('/api/stop', {id});
+  api('/api/stop', {id}).then(() => {
+    delete panels[id];  // dừng vòng poll
+    const el = document.getElementById('panel_' + id);
+    if (el) el.remove();
+    const board = document.getElementById('board');
+    if (!board.querySelector('.panel')) {
+      board.innerHTML = '<div class="empty-hint">Chưa có tiến trình nào — bấm "Start tracker" rồi "Start peer" (đặt user alice/bob) để bắt đầu.</div>';
+    }
+  });
+}
+
+function restartProc(id) {
+  api('/api/restart', {id}).then(r => {
+    if (r.error) { alert(r.error); return; }
+    const pre = document.getElementById('log_' + id);
+    if (pre) pre.innerHTML = '';
+    if (panels[id]) panels[id].nlines = 0;
+    const st = document.getElementById('status_' + id);
+    if (st) st.innerHTML = '<span class="alive">● đang chạy</span>';
+  });
 }
 
 function classifyLine(l) {
@@ -414,6 +468,15 @@ class Handler(http.server.BaseHTTPRequestHandler):
                     h.popen.kill()
                 except OSError:
                     pass
+            return self._json({"ok": True})
+
+        if self.path == "/api/restart":
+            pid = body.get("id")
+            with LOCK:
+                h = PROCS.get(pid)
+            if not h:
+                return self._json({"error": "không tìm thấy tiến trình"}, 404)
+            restart_handle(h)
             return self._json({"ok": True})
 
         self.send_response(404)
