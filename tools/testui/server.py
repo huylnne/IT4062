@@ -95,57 +95,122 @@ INDEX_HTML = """<!DOCTYPE html>
 <html lang="vi">
 <head>
 <meta charset="utf-8">
-<title>BTL test UI</title>
+<title>BTL — Test UI</title>
 <style>
-  body { font-family: ui-monospace, monospace; background:#1e1e1e; color:#ddd; margin:0; }
-  header { background:#2d2d2d; padding:10px 16px; display:flex; gap:10px; align-items:center; flex-wrap:wrap; }
-  header input, header select { background:#111; color:#ddd; border:1px solid #444; padding:4px 6px; }
-  header button { background:#375a7f; color:#fff; border:none; padding:6px 10px; cursor:pointer; border-radius:3px; }
-  header button:hover { background:#4a74a0; }
-  #board { display:flex; flex-wrap:wrap; gap:10px; padding:10px; }
-  .panel { background:#111; border:1px solid #333; border-radius:6px; width:460px; display:flex; flex-direction:column; }
-  .panel .title { background:#2d2d2d; padding:6px 10px; font-weight:bold; display:flex; justify-content:space-between; }
-  .panel .title .dead { color:#e74c3c; }
-  .panel pre { flex:1; height:280px; overflow-y:auto; margin:0; padding:8px; font-size:12px; white-space:pre-wrap; word-break:break-all; }
-  .panel .quick { display:flex; flex-wrap:wrap; gap:4px; padding:6px 8px; border-top:1px solid #333; }
-  .panel .quick button { background:#333; color:#ddd; border:1px solid #444; padding:3px 6px; font-size:11px; cursor:pointer; border-radius:3px; }
-  .panel .quick button:hover { background:#444; }
-  .panel .inputrow { display:flex; border-top:1px solid #333; }
-  .panel .inputrow input { flex:1; background:#111; color:#0f0; border:none; padding:8px; font-family: inherit; }
-  .panel .inputrow button { background:#2ecc71; color:#000; border:none; padding:0 14px; cursor:pointer; }
-  .closebtn { background:#772222 !important; }
+  :root {
+    --bg: #0e1117; --panel: #151a23; --panel2: #1b2230; --border: #262e3d;
+    --text: #e6e9ef; --muted: #8993a4; --accent: #4f8cff; --accent2: #3a6fd8;
+    --green: #35c76a; --red: #ef5c6e; --yellow: #e5b42f; --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    background: var(--bg); color: var(--text); margin: 0; min-height: 100vh;
+  }
+  header {
+    background: var(--panel); border-bottom: 1px solid var(--border);
+    padding: 14px 20px; position: sticky; top: 0; z-index: 10;
+  }
+  header h1 { font-size: 15px; font-weight: 600; margin: 0 0 10px; color: var(--muted); letter-spacing: .3px; text-transform: uppercase; }
+  .forms { display: flex; gap: 28px; flex-wrap: wrap; align-items: flex-end; }
+  .formgroup { display: flex; gap: 8px; align-items: flex-end; flex-wrap: wrap; }
+  .field { display: flex; flex-direction: column; gap: 3px; }
+  .field label { font-size: 10.5px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .3px; }
+  input, select {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    padding: 7px 9px; border-radius: 6px; font-size: 13px; font-family: var(--mono);
+  }
+  input:focus, select:focus { outline: none; border-color: var(--accent); }
+  button {
+    background: var(--accent); color: #fff; border: none; padding: 8px 16px;
+    cursor: pointer; border-radius: 6px; font-size: 13px; font-weight: 600;
+    transition: background .12s;
+  }
+  button:hover { background: var(--accent2); }
+  #board { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 14px; padding: 16px 20px; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+    display: flex; flex-direction: column; overflow: hidden; min-width: 0;
+    box-shadow: 0 1px 3px rgba(0,0,0,.3);
+  }
+  .panel .title {
+    background: var(--panel2); padding: 9px 12px; font-weight: 600; font-size: 13px;
+    display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border);
+  }
+  .panel .title .kind-dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:7px; }
+  .kind-dot.tracker { background: var(--yellow); }
+  .kind-dot.peer { background: var(--accent); }
+  .panel .title .dead { color: var(--red); font-size: 11px; font-weight: 600; }
+  .panel .title .alive { color: var(--green); font-size: 11px; font-weight: 600; }
+  .panel pre {
+    flex: 1; height: 260px; overflow-y: auto; margin: 0; padding: 10px 12px;
+    font-size: 12px; white-space: pre-wrap; word-break: break-all; font-family: var(--mono);
+    line-height: 1.5;
+  }
+  .panel pre .ln { display: block; }
+  .ln-ok { color: var(--green); }
+  .ln-err { color: var(--red); }
+  .ln-warn { color: var(--yellow); }
+  .ln-dim { color: var(--muted); }
+  .panel .quick { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 10px; border-top: 1px solid var(--border); }
+  .panel .quick button {
+    background: var(--panel2); color: var(--text); border: 1px solid var(--border);
+    padding: 4px 9px; font-size: 11px; font-weight: 500; border-radius: 5px;
+  }
+  .panel .quick button:hover { background: #242c3b; }
+  .panel .inputrow { display: flex; border-top: 1px solid var(--border); }
+  .panel .inputrow input {
+    flex: 1; background: var(--panel); color: var(--green); border: none; border-radius: 0;
+    padding: 10px 12px; font-family: var(--mono);
+  }
+  .panel .inputrow button { border-radius: 0; background: var(--green); color: #06220f; padding: 0 18px; }
+  .panel .inputrow button:hover { background: #2aa85a; }
+  .closebtn { background: var(--red) !important; color: #2b0608 !important; }
+  .closebtn:hover { background: #d9485a !important; }
+  .empty-hint { color: var(--muted); padding: 40px 20px; text-align: center; font-size: 13px; grid-column: 1/-1; }
 </style>
 </head>
 <body>
 <header>
-  <b>Tracker:</b>
-  <input id="t_port" value="9000" size="5">
-  <button onclick="startTracker()">Start tracker</button>
-  <span style="width:1px;background:#555;align-self:stretch;"></span>
-  <b>Peer:</b>
-  <input id="p_tracker" value="127.0.0.1:9000" size="14" placeholder="host:port">
-  <input id="p_user" value="" size="8" placeholder="user">
-  <input id="p_dl" value="" size="10" placeholder="dl dir (auto)">
-  <select id="p_streams">
-    <option value="0">streams=auto</option>
-    <option value="1">1</option><option value="2">2</option>
-    <option value="4">4</option><option value="8">8</option>
-  </select>
-  <input id="p_extra" size="26" placeholder="--fault-drop=3,7 --fault-corrupt=15 ...">
-  <button onclick="startPeer()">Start peer</button>
+  <h1>BTL — Test UI</h1>
+  <div class="forms">
+    <div class="formgroup">
+      <div class="field"><label>Tracker port</label><input id="t_port" value="9000" size="6"></div>
+      <button onclick="startTracker()">▶ Start tracker</button>
+    </div>
+    <div class="formgroup">
+      <div class="field"><label>Tracker addr</label><input id="p_tracker" value="127.0.0.1:9000" size="15"></div>
+      <div class="field"><label>User</label><input id="p_user" size="9" placeholder="alice"></div>
+      <div class="field"><label>Dl dir</label><input id="p_dl" size="11" placeholder="auto"></div>
+      <div class="field"><label>Streams</label>
+        <select id="p_streams">
+          <option value="0">auto</option>
+          <option value="1">1</option><option value="2">2</option>
+          <option value="4">4</option><option value="8">8</option>
+        </select>
+      </div>
+      <div class="field"><label>Extra flags</label><input id="p_extra" size="26" placeholder="--fault-drop=3,7 ..."></div>
+      <button onclick="startPeer()">▶ Start peer</button>
+    </div>
+  </div>
 </header>
-<div id="board"></div>
+<div id="board"><div class="empty-hint">Chưa có tiến trình nào — bấm "Start tracker" rồi "Start peer" (đặt user alice/bob) để bắt đầu.</div></div>
 <script>
-const panels = {}; // id -> {el, pre, nlines, kind}
+const panels = {}; // id -> {nlines, kind}
 
 async function api(path, body) {
   const res = await fetch(path, {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body||{})});
   return res.json();
 }
 
+function clearEmptyHint() {
+  const hint = document.querySelector('.empty-hint');
+  if (hint) hint.remove();
+}
+
 function startTracker() {
   api('/api/start_tracker', {port: document.getElementById('t_port').value})
-    .then(r => addPanel(r.id, r.label, 'tracker'));
+    .then(r => { if (r.error) { alert(r.error); return; } addPanel(r.id, r.label, 'tracker'); });
 }
 
 function startPeer() {
@@ -169,6 +234,7 @@ const PEER_TEMPLATES = {
 };
 
 function addPanel(id, label, kind) {
+  clearEmptyHint();
   const board = document.getElementById('board');
   const div = document.createElement('div');
   div.className = 'panel';
@@ -180,14 +246,17 @@ function addPanel(id, label, kind) {
       quickHtml += `<button onclick="templateCmd('${id}','${PEER_TEMPLATES[label2]}')">${label2}</button>`;
     }
   }
-  quickHtml += `<button class="closebtn" onclick="stopProc('${id}')">kill</button>`;
+  quickHtml += `<button class="closebtn" onclick="stopProc('${id}')">✕ kill</button>`;
   div.innerHTML = `
-    <div class="title"><span>${label}</span><span id="status_${id}"></span></div>
+    <div class="title">
+      <span><span class="kind-dot ${kind}"></span>${label}</span>
+      <span id="status_${id}" class="alive">● đang chạy</span>
+    </div>
     <pre id="log_${id}"></pre>
     <div class="quick">${quickHtml}</div>
     <div class="inputrow">
-      <input id="in_${id}" placeholder="gõ lệnh rồi Enter">
-      <button onclick="sendFromInput('${id}')">Send</button>
+      <input id="in_${id}" placeholder="gõ lệnh rồi Enter...">
+      <button onclick="sendFromInput('${id}')">Gửi</button>
     </div>`;
   board.appendChild(div);
   panels[id] = {nlines: 0, kind};
@@ -219,6 +288,17 @@ function stopProc(id) {
   api('/api/stop', {id});
 }
 
+function classifyLine(l) {
+  if (/^(DOWNLOADED|SHARED|SHARE_ENTRY|SHARES_END|READY|RECONNECTED|JOINED|OK)\\b/.test(l)) return 'ln-ok';
+  if (/^(ERR|FAILED|BAD_COMMAND|BUSY|SOURCE_GONE|SENT_ABORTED)\\b/.test(l) || /\\berror\\b/i.test(l)) return 'ln-err';
+  if (/^(PROGRESS|STATS|GET_STARTED|SEND_START|TRACKER_LOST)\\b/.test(l)) return 'ln-warn';
+  return '';
+}
+
+function escapeHtml(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
 async function poll(id) {
   while (panels[id]) {
     try {
@@ -226,11 +306,17 @@ async function poll(id) {
       const pre = document.getElementById('log_' + id);
       if (pre) {
         const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 10;
-        for (const l of r.lines) pre.textContent += l + '\\n';
+        for (const l of r.lines) {
+          const cls = classifyLine(l);
+          const span = document.createElement('span');
+          span.className = 'ln' + (cls ? ' ' + cls : '');
+          span.textContent = l;
+          pre.appendChild(span);
+        }
         if (atBottom) pre.scrollTop = pre.scrollHeight;
         panels[id].nlines = r.total;
         const st = document.getElementById('status_' + id);
-        if (st) st.innerHTML = r.alive ? '' : '<span class="dead">[đã thoát]</span>';
+        if (st) st.innerHTML = r.alive ? '<span class="alive">● đang chạy</span>' : '<span class="dead">● đã thoát</span>';
       }
     } catch (e) { /* ignore transient errors */ }
     await new Promise(r => setTimeout(r, 300));
