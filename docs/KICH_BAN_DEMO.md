@@ -3,14 +3,10 @@
 File này để cầm theo lúc demo cho thầy — đọc là làm theo được, không cần
 nhớ lệnh. Bản kỹ thuật đầy đủ hơn xem ở `docs/HUONG_DAN_DEMO.md`.
 
-Có 2 công cụ dùng song song:
-- **Test UI** (web, `python3 tools/testui/server.py`) — trực quan, hợp
-  để vừa demo vừa trả lời câu hỏi phát sinh, gõ lệnh tùy hứng.
-- **`tools/demo.sh menu`** (tmux) — có vài kịch bản đã dựng sẵn, bấm số
-  là chạy, hợp với màn đông người tải cùng lúc hoặc giả lập lỗi mạng.
-
-Dùng cái nào cũng được, không nhất thiết phải chạy cả hai — tuỳ bạn thấy
-công cụ nào thuận tay hơn lúc demo.
+Toàn bộ demo chạy bằng **1 công cụ duy nhất: Test UI** (web,
+`python3 tools/testui/server.py`) — mọi tracker/peer đều bật, gõ lệnh,
+theo dõi log qua giao diện này, không dùng tmux hay gõ tay vào terminal
+nữa (trừ lúc build và lúc đối chiếu `sha256sum`).
 
 ---
 
@@ -22,18 +18,13 @@ make
 ```
 Đảm bảo build sạch, `bin/tracker` và `bin/peer` đã có.
 
-Nếu dùng Test UI:
 ```bash
 python3 tools/testui/server.py
 ```
-mở trình duyệt `http://127.0.0.1:8765`.
+mở trình duyệt `http://127.0.0.1:8765` — để tab này mở sẵn suốt buổi demo.
 
-Nếu dùng tmux menu:
-```bash
-tools/demo.sh menu --size-mb 1536
-```
-(file demo tự sinh ~1.5GB, để lát nữa có cái mà show tốc độ truyền file
-lớn cho ấn tượng, chứ demo file vài trăm KB thì nhìn không rõ gì).
+Sẵn 1 file lớn để demo tải/hủy cho ấn tượng (khỏi cần sinh file demo
+riêng): `dl_hieu1/bigfile_1.8GB.bin` đã có sẵn trong repo.
 
 ---
 
@@ -107,13 +98,20 @@ sha256sum /home/huy/network-programming/btl/dl_bob/20225858_LeNgocHuy.pdf
 ## 4. Hủy giữa chừng / nguồn biến mất giữa chừng
 
 Cần 1 file đủ lớn để có vài giây "đang tải dở" (file PDF vài MB có khi
-tải nhanh quá, nên demo đoạn này tốt nhất với file lớn hơn, ví dụ dùng
-luôn file demo 1.5GB nếu bạn chạy song song cả `tools/demo.sh`).
+tải nhanh quá, nên demo đoạn này tốt nhất với file lớn hơn) — dùng ngay
+file có sẵn `dl_hieu1/bigfile_1.8GB.bin`:
 
-- **Hủy tải:** bob đang `get`, ngay khi thấy `PROGRESS` xuất hiện, gõ
-  luôn `cancel` ở panel bob → tải dừng giữa chừng, không bị treo máy.
-- **Nguồn rút file giữa chừng:** bob đang `get`, bên alice gõ
-  `unshare <tên file>` ngay lúc đó → bob nhận `FAILED reason=SOURCE_GONE`
+Panel `alice`, gõ:
+```
+share /home/huy/network-programming/btl/dl_hieu1/bigfile_1.8GB.bin
+```
+
+- **Hủy tải:** panel `bob` gõ `get alice bigfile_1.8GB.bin`, ngay khi
+  thấy `PROGRESS` xuất hiện, gõ luôn `cancel` ở panel bob → tải dừng
+  giữa chừng, không bị treo máy.
+- **Nguồn rút file giữa chừng:** panel `bob` gõ lại
+  `get alice bigfile_1.8GB.bin`, ngay khi đang tải dở, bên panel `alice`
+  gõ `unshare bigfile_1.8GB.bin` → bob nhận `FAILED reason=SOURCE_GONE`
   — tức là hệ thống phát hiện và báo lỗi rõ ràng, không bị đứng im chờ
   mãi.
 
@@ -143,9 +141,8 @@ qua CRC32/SHA-256 và tự gửi lại đúng phần bị thiếu/hỏng.
 
 ## 6. Tracker rớt mạng rồi phục hồi
 
-Kill tracker (nút ✕ kill trên Test UI, hoặc Ctrl-C ở tmux), rồi bật lại
-đúng port cũ (nút ⟲ restart trên Test UI tiện nhất, tự giữ nguyên
-panel).
+Kill tracker (nút ✕ kill trên Test UI), rồi bật lại đúng port cũ (nút
+⟲ restart trên Test UI tiện nhất, tự giữ nguyên panel).
 
 Các peer đang chạy sẽ tự in `TRACKER_LOST` rồi `RECONNECTED` — không
 cần khởi động lại peer.
@@ -157,24 +154,31 @@ bật lại máy mình — peer tự dò và nối lại."
 
 ## 7. Nhiều người tải cùng lúc — giới hạn phục vụ
 
-Cái này nên chuyển qua **tmux menu** cho gọn (Test UI phải mở tay từng
-panel, mất công):
-```bash
-tools/demo.sh menu --size-mb 1536
+Vẫn trên Test UI, bấm **Start peer** liên tiếp để tạo thêm các panel
+tải (user đặt `p1`, `p2`, ... `p12` — dl dir để trống cho tự sinh), mỗi
+panel gõ:
 ```
-chọn mục **14**, nhập N (thử N=10 rồi N=12).
+get alice bigfile_1.8GB.bin
+```
+gần như cùng lúc (bấm Enter nhanh lần lượt qua từng panel).
 
-- N=10 → tất cả `DOWNLOADED`.
-- N=12 → 10 người tải được, 2 người dư ra bị `BUSY`.
+- Thử trước với 10 panel (`p1`..`p10`) → tất cả ra `DOWNLOADED`.
+- Bật thêm 2 panel nữa (`p11`, `p12`), gõ `get` cùng lúc với 10 panel
+  kia → 10 người tải được, 2 người dư ra nhận `BUSY`.
 
 **Lời thoại:** "Hệ thống giới hạn số người tải cùng lúc từ 1 nguồn để
 tránh 1 máy bị quá tải — con số này cấu hình được, ở đây đặt là 10."
+
+(Nếu ngại thao tác tay nhiều panel lúc demo trực tiếp, có thể chuẩn bị
+trước, mở sẵn 12 panel này trước khi thầy vào phòng, lúc demo chỉ cần
+gõ `get` lần lượt.)
 
 ---
 
 ## 8. Chốt lại bằng bộ test tự động
 
-Ở menu tmux chọn mục **13** (hoặc gõ tay `make test`):
+Phần này chạy ở 1 terminal thường (ngoài Test UI), vì là bộ test tự
+động chứ không phải thao tác demo tương tác:
 ```bash
 make test
 ```

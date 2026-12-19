@@ -168,10 +168,12 @@ INDEX_HTML = """<!DOCTYPE html>
     background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
     display: flex; flex-direction: column; overflow: hidden; min-width: 0;
     box-shadow: 0 1px 3px rgba(0,0,0,.3);
+    height: 440px; /* chiều cao cố định -- log cuộn bên trong, nút/ô lệnh luôn ở đúng vị trí */
   }
   .panel .title {
     background: var(--panel2); padding: 9px 12px; font-weight: 600; font-size: 13px;
     display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid var(--border);
+    flex: 0 0 auto;
   }
   .panel .title .kind-dot { display:inline-block; width:8px; height:8px; border-radius:50%; margin-right:7px; }
   .kind-dot.tracker { background: var(--yellow); }
@@ -179,7 +181,7 @@ INDEX_HTML = """<!DOCTYPE html>
   .panel .title .dead { color: var(--red); font-size: 11px; font-weight: 600; }
   .panel .title .alive { color: var(--green); font-size: 11px; font-weight: 600; }
   .panel pre {
-    flex: 1; height: 260px; overflow-y: auto; margin: 0; padding: 10px 12px;
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; margin: 0; padding: 10px 12px;
     font-size: 12px; white-space: pre-wrap; word-break: break-all; font-family: var(--mono);
     line-height: 1.5;
   }
@@ -188,13 +190,16 @@ INDEX_HTML = """<!DOCTYPE html>
   .ln-err { color: var(--red); }
   .ln-warn { color: var(--yellow); }
   .ln-dim { color: var(--muted); }
-  .panel .quick { display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 10px; border-top: 1px solid var(--border); }
+  .panel .quick {
+    display: flex; flex-wrap: wrap; gap: 5px; padding: 8px 10px; border-top: 1px solid var(--border);
+    flex: 0 0 auto; max-height: 72px; overflow-y: auto;
+  }
   .panel .quick button {
     background: var(--panel2); color: var(--text); border: 1px solid var(--border);
     padding: 4px 9px; font-size: 11px; font-weight: 500; border-radius: 5px;
   }
   .panel .quick button:hover { background: #242c3b; }
-  .panel .inputrow { display: flex; border-top: 1px solid var(--border); }
+  .panel .inputrow { display: flex; border-top: 1px solid var(--border); flex: 0 0 auto; }
   .panel .inputrow input {
     flex: 1; background: var(--panel); color: var(--green); border: none; border-radius: 0;
     padding: 10px 12px; font-family: var(--mono);
